@@ -4,6 +4,7 @@
   "description": "Private image and video hosting on Netlify Blobs + Identity",
   "scripts": {
     "dev": "netlify dev",
+    "dev:vite": "vite",
     "build": "vite build",
     "typecheck": "tsc -p ."
   },
@@ -21,7 +22,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "netlify-cli": "^27.20.1",
-    "typescript": "^7.0.2",
+    "typescript": "5.9",
     "vite": "^8.4.0"
   },
   "private": true,

@@ -3,8 +3,9 @@
   publish = "dist"
 
 [dev]
-  framework = "vite"
+  command = "npm run dev:vite"
   targetPort = 5173
+  port = 8888
 
 # Single-page app: unknown paths fall back to index.html. Functions with a
 # custom `path` (everything under /api) take precedence over this rule.
