@@ -1,0 +1,56 @@
+// Shared between the browser and Netlify Functions.
+
+// Function request bodies are capped at 6 MB and binary bodies are base64-encoded
+// on the way in (~33% overhead), so 4 MiB raw is the largest safe chunk.
+export const CHUNK_SIZE = 4 * 1024 * 1024
+
+// <img> never sends Range requests, so an image is always served in one streamed
+// response (limit 20 MB). Videos are served in ranges and can be much larger.
+export const MAX_IMAGE_BYTES = 16 * 1024 * 1024
+export const MAX_VIDEO_BYTES = 200 * 1024 * 1024
+export const MAX_THUMBNAIL_BYTES = 512 * 1024
+
+export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'] as const
+export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'] as const
+
+export type MediaKind = 'image' | 'video'
+
+export interface MediaRecord {
+  id: string
+  name: string
+  type: string
+  kind: MediaKind
+  size: number
+  chunkCount: number
+  status: 'uploading' | 'ready'
+  createdAt: string
+  completedAt?: string
+  hasThumbnail: boolean
+  width?: number
+  height?: number
+  /** Seconds, videos only. */
+  duration?: number
+}
+
+export interface CreateUploadRequest {
+  name: string
+  type: string
+  size: number
+  width?: number
+  height?: number
+  duration?: number
+}
+
+export function kindOf(type: string): MediaKind | null {
+  if ((IMAGE_TYPES as readonly string[]).includes(type)) return 'image'
+  if ((VIDEO_TYPES as readonly string[]).includes(type)) return 'video'
+  return null
+}
+
+export function maxBytesFor(kind: MediaKind): number {
+  return kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES
+}
+
+export function chunkCountFor(size: number): number {
+  return Math.max(1, Math.ceil(size / CHUNK_SIZE))
+}

@@ -1,0 +1,31 @@
+{
+  "name": "imagehost",
+  "version": "1.0.0",
+  "description": "Private image and video hosting on Netlify Blobs + Identity",
+  "scripts": {
+    "dev": "netlify dev",
+    "build": "vite build",
+    "typecheck": "tsc -p ."
+  },
+  "type": "module",
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/identity": "^2.0.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^6.1.2",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "netlify-cli": "^27.20.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.12"
+  }
+}

@@ -1,0 +1,291 @@
+:root {
+  --bg: #fafafa;
+  --fg: #1a1a1a;
+  --muted: #6b6b6b;
+  --line: #e2e2e2;
+  --accent: #2463eb;
+  --danger: #c62828;
+  --tile: #ececec;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141414;
+    --fg: #ececec;
+    --muted: #9a9a9a;
+    --line: #2c2c2c;
+    --accent: #6b9bff;
+    --danger: #ef6b6b;
+    --tile: #222;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 8px;
+  padding: 0.6rem 1rem;
+  background: var(--accent);
+  color: white;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button.link {
+  background: none;
+  color: var(--accent);
+  padding: 0;
+}
+
+input {
+  font: inherit;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  margin-top: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.center {
+  text-align: center;
+  margin-top: 30vh;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.notice {
+  color: var(--accent);
+}
+
+/* Sign-in */
+
+.auth {
+  max-width: 22rem;
+  margin: 12vh auto;
+  padding: 0 1rem;
+}
+
+.auth h1 {
+  margin-bottom: 0.2rem;
+}
+
+.auth form {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.auth .oauth {
+  width: 100%;
+  margin-top: 1.5rem;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+}
+
+.auth .divider {
+  text-align: center;
+  color: var(--muted);
+  margin: 1rem 0;
+}
+
+.auth .switch {
+  margin-top: 1.2rem;
+  color: var(--muted);
+}
+
+/* Signed in */
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.8rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+header h1 {
+  font-size: 1.2rem;
+  margin: 0 auto 0 0;
+}
+
+header .user {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+}
+
+header .user img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+
+.gallery {
+  min-height: calc(100vh - 60px);
+  padding: 1.5rem;
+}
+
+.gallery.dragging {
+  outline: 3px dashed var(--accent);
+  outline-offset: -12px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.2rem;
+}
+
+.uploads {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1.2rem;
+  display: grid;
+  gap: 0.4rem;
+  max-width: 40rem;
+}
+
+.uploads li {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.uploads .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uploads li.failed .name {
+  color: var(--danger);
+}
+
+.uploads progress {
+  width: 10rem;
+}
+
+.empty {
+  margin-top: 4rem;
+  text-align: center;
+}
+
+.grid {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px;
+}
+
+.tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--tile);
+}
+
+.tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tile .placeholder {
+  font-size: 2rem;
+  color: var(--muted);
+}
+
+.tile .badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  background: rgb(0 0 0 / 0.6);
+  color: white;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.88);
+  z-index: 10;
+}
+
+.lightbox figure {
+  margin: 0;
+  max-width: 94vw;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.lightbox img,
+.lightbox video {
+  max-width: 94vw;
+  max-height: 84vh;
+  object-fit: contain;
+  display: block;
+  margin: 0 auto;
+}
+
+.lightbox figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  color: #eee;
+  font-size: 0.9rem;
+}
+
+.lightbox figcaption .muted {
+  color: #aaa;
+}
+
+.lightbox figcaption a {
+  color: #9bbcff;
+  margin-left: auto;
+}
+
+.lightbox .close {
+  position: absolute;
+  top: 0.8rem;
+  right: 1rem;
+  font-size: 1.8rem;
+  line-height: 1;
+  background: none;
+}
