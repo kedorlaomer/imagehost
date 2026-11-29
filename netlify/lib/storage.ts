@@ -22,6 +22,7 @@ export const chunkKey = (userId: string, id: string, index: number) =>
 export const thumbnailKey = (userId: string, id: string) => `${userId}/${id}/thumbnail`
 
 const ID_PATTERN = /^[0-9a-z]{10}[0-9a-f]{16}$/
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function newMediaId(): string {
   // Time-ordered prefix so keys list roughly oldest-first, random suffix for uniqueness.
@@ -31,6 +32,31 @@ export function newMediaId(): string {
 }
 
 export const isMediaId = (value: string | undefined): value is string => !!value && ID_PATTERN.test(value)
+
+/** Owner ids are Identity user ids (UUIDs) or the anonymous owner. */
+export const isOwnerId = (value: string | undefined): value is string =>
+  value === ANONYMOUS_OWNER || (!!value && UUID_PATTERN.test(value))
+
+const READ_CONCURRENCY = 16
+
+/** Reads every record under `prefix` (all owners if omitted), keeping only finished uploads. */
+export async function listReadyRecords(prefix?: string): Promise<{ ownerId: string; record: MediaRecord }[]> {
+  const store = recordStore()
+  const { blobs } = await store.list({ prefix })
+  // Blobs has no batch read, so fetch the records with bounded parallelism.
+  const result: { ownerId: string; record: MediaRecord }[] = []
+  for (let i = 0; i < blobs.length; i += READ_CONCURRENCY) {
+    const batch = blobs.slice(i, i + READ_CONCURRENCY)
+    const records = await Promise.all(batch.map((b) => store.get(b.key, { type: 'json' }) as Promise<MediaRecord | null>))
+    records.forEach((record, j) => {
+      if (record?.status !== 'ready') return
+      const { uploadTokenHash: _, ...visible } = record
+      result.push({ ownerId: batch[j].key.slice(0, batch[j].key.indexOf('/')), record: visible })
+    })
+  }
+  result.sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt))
+  return result
+}
 
 export async function getRecord(userId: string, id: string): Promise<MediaRecord | null> {
   return (await recordStore().get(recordKey(userId, id), { type: 'json' })) as MediaRecord | null

@@ -1,6 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
-import { IMAGE_TYPES, VIDEO_TYPES, type MediaRecord } from '../shared/media'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
 import { uploadFile, validate } from './upload'
+
+/** In the admin view every item carries its uploader; in the user's own view none does. */
+type Item = MediaRecord & { owner?: MediaOwner }
+
+export type GalleryMode = 'mine' | 'all'
+
+// The admin routes address an item by owner and id; the user's own routes by id alone.
+const itemUrl = (item: Item) =>
+  item.owner ? `/api/admin/media/${encodeURIComponent(item.owner.id)}/${item.id}` : `/api/media/${item.id}`
+const itemKey = (item: Item) => (item.owner ? `${item.owner.id}/${item.id}` : item.id)
 
 interface UploadItem {
   key: string
@@ -13,8 +23,8 @@ const ACCEPT = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',')
 const PARALLEL_FILES = 2
 const PARALLEL_DELETES = 4
 
-async function deleteMedia(id: string): Promise<void> {
-  const res = await fetch(`/api/media/${id}`, { method: 'DELETE', credentials: 'same-origin' })
+async function deleteMedia(item: Item): Promise<void> {
+  const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
   // 404 means it is already gone, which is what the user wanted.
   if (!res.ok && res.status !== 404) throw new Error(`Delete failed (${res.status})`)
 }
@@ -29,11 +39,13 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-export function Gallery() {
-  const [items, setItems] = useState<MediaRecord[] | null>(null)
+export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
+  const isAll = mode === 'all'
+  const [items, setItems] = useState<Item[] | null>(null)
+  const [ownerFilter, setOwnerFilter] = useState('')
   const [loadError, setLoadError] = useState<string>()
   const [uploads, setUploads] = useState<UploadItem[]>([])
-  const [selected, setSelected] = useState<MediaRecord | null>(null)
+  const [selected, setSelected] = useState<Item | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [deleteError, setDeleteError] = useState<string>()
@@ -42,18 +54,31 @@ export function Gallery() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/media', { credentials: 'same-origin' })
-      if (!res.ok) throw new Error(`Could not load your media (${res.status})`)
+      const res = await fetch(isAll ? '/api/admin/media' : '/api/media', { credentials: 'same-origin' })
+      if (!res.ok) throw new Error(`Could not load ${isAll ? 'all media' : 'your media'} (${res.status})`)
       setItems((await res.json()).items)
       setLoadError(undefined)
     } catch (e) {
       setLoadError((e as Error).message)
     }
-  }, [])
+  }, [isAll])
 
   useEffect(() => {
     load()
   }, [load])
+
+  const owners = useMemo(() => {
+    const counts = new Map<string, { owner: MediaOwner; count: number }>()
+    for (const item of items ?? []) {
+      if (!item.owner) continue
+      const entry = counts.get(item.owner.id) ?? { owner: item.owner, count: 0 }
+      entry.count++
+      counts.set(item.owner.id, entry)
+    }
+    return [...counts.values()].sort((a, b) => ownerLabel(a.owner).localeCompare(ownerLabel(b.owner)))
+  }, [items])
+
+  const visible = ownerFilter ? (items ?? []).filter((item) => item.owner?.id === ownerFilter) : items
 
   const patchUpload = (key: string, patch: Partial<UploadItem>) =>
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)))
@@ -82,22 +107,23 @@ export function Gallery() {
   }
 
   /** Removes the items from the grid at once, and puts back any whose delete failed. */
-  async function remove(targets: MediaRecord[]) {
+  async function remove(targets: Item[]) {
     const label = targets.length === 1 ? `“${targets[0].name}”` : `${targets.length} items`
-    if (targets.length === 0 || !confirm(`Delete ${label} for good? This cannot be undone.`)) return
+    const whose = isAll ? ` uploaded by ${[...new Set(targets.map((t) => ownerLabel(t.owner!)))].join(', ')}` : ''
+    if (targets.length === 0 || !confirm(`Delete ${label}${whose} for good? This cannot be undone.`)) return
 
-    const ids = new Set(targets.map((t) => t.id))
-    setItems((list) => list?.filter((item) => !ids.has(item.id)) ?? null)
+    const keys = new Set(targets.map(itemKey))
+    setItems((list) => list?.filter((item) => !keys.has(itemKey(item))) ?? null)
     setSelected(null)
     setChecked(new Set())
     setSelecting(false)
     setDeleteError(undefined)
 
     const queue = [...targets]
-    const failed: MediaRecord[] = []
+    const failed: Item[] = []
     const worker = async () => {
       for (let next = queue.shift(); next; next = queue.shift()) {
-        await deleteMedia(next.id).catch(() => failed.push(next))
+        await deleteMedia(next).catch(() => failed.push(next))
       }
     }
     await Promise.all(Array.from({ length: PARALLEL_DELETES }, worker))
@@ -108,16 +134,17 @@ export function Gallery() {
     }
   }
 
-  function toggle(id: string) {
+  function toggle(key: string) {
     setChecked((set) => {
       const next = new Set(set)
-      if (!next.delete(id)) next.add(id)
+      if (!next.delete(key)) next.add(key)
       return next
     })
   }
 
   function onDrop(e: DragEvent) {
     e.preventDefault()
+    if (isAll) return
     setDragging(false)
     if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
   }
@@ -127,7 +154,7 @@ export function Gallery() {
       className={`gallery${dragging ? ' dragging' : ''}`}
       onDragOver={(e) => {
         e.preventDefault()
-        setDragging(true)
+        if (!isAll) setDragging(true)
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragging(false)
@@ -140,7 +167,7 @@ export function Gallery() {
             <button
               className="danger"
               disabled={checked.size === 0}
-              onClick={() => remove(items?.filter((item) => checked.has(item.id)) ?? [])}
+              onClick={() => remove(visible?.filter((item) => checked.has(itemKey(item))) ?? [])}
             >
               Delete {checked.size || ''}
             </button>
@@ -157,13 +184,24 @@ export function Gallery() {
           </>
         ) : (
           <>
-            <button onClick={() => inputRef.current?.click()}>Upload</button>
-            {!!items?.length && (
+            {!isAll && <button onClick={() => inputRef.current?.click()}>Upload</button>}
+            {!!visible?.length && (
               <button className="secondary" onClick={() => setSelecting(true)}>
                 Select
               </button>
             )}
-            <span className="muted">or drop images and videos anywhere</span>
+            {isAll ? (
+              <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} aria-label="Filter by uploader">
+                <option value="">Everyone ({items?.length ?? 0})</option>
+                {owners.map(({ owner, count }) => (
+                  <option key={owner.id} value={owner.id}>
+                    {ownerLabel(owner)} ({count})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="muted">or drop images and videos anywhere</span>
+            )}
           </>
         )}
         <input
@@ -199,20 +237,23 @@ export function Gallery() {
       {loadError && <p className="error">{loadError}</p>}
       {deleteError && <p className="error">{deleteError}</p>}
       {items === null && !loadError && <p className="muted">Loading…</p>}
-      {items?.length === 0 && uploads.length === 0 && <p className="empty muted">Nothing here yet. Upload your first photo or video.</p>}
+      {items?.length === 0 && uploads.length === 0 && (
+        <p className="empty muted">{isAll ? 'Nobody has uploaded anything yet.' : 'Nothing here yet. Upload your first photo or video.'}</p>
+      )}
 
       <ul className="grid">
-        {items?.map((item) => (
-          <li key={item.id}>
+        {visible?.map((item) => (
+          <li key={itemKey(item)}>
             <button
-              className={`tile${checked.has(item.id) ? ' checked' : ''}`}
-              onClick={() => (selecting ? toggle(item.id) : setSelected(item))}
-              title={item.name}
-              aria-pressed={selecting ? checked.has(item.id) : undefined}
+              className={`tile${checked.has(itemKey(item)) ? ' checked' : ''}`}
+              onClick={() => (selecting ? toggle(itemKey(item)) : setSelected(item))}
+              title={item.owner ? `${item.name} · ${ownerLabel(item.owner)}` : item.name}
+              aria-pressed={selecting ? checked.has(itemKey(item)) : undefined}
             >
-              {selecting && <span className="check" aria-hidden>{checked.has(item.id) ? '✓' : ''}</span>}
+              {selecting && <span className="check" aria-hidden>{checked.has(itemKey(item)) ? '✓' : ''}</span>}
+              {item.owner && <span className={`owner${item.owner.anonymous ? ' anonymous' : ''}`}>{ownerLabel(item.owner)}</span>}
               {item.hasThumbnail ? (
-                <img src={`/api/media/${item.id}/thumbnail`} alt={item.name} loading="lazy" />
+                <img src={`${itemUrl(item)}/thumbnail`} alt={item.name} loading="lazy" />
               ) : (
                 <span className="placeholder">{item.kind === 'video' ? '▶' : '🖼'}</span>
               )}
@@ -226,19 +267,20 @@ export function Gallery() {
         <div className="lightbox" role="dialog" aria-label={selected.name} onClick={() => setSelected(null)}>
           <figure onClick={(e) => e.stopPropagation()}>
             {selected.kind === 'image' ? (
-              <img src={`/api/media/${selected.id}/content`} alt={selected.name} />
+              <img src={`${itemUrl(selected)}/content`} alt={selected.name} />
             ) : (
-              <video src={`/api/media/${selected.id}/content`} controls autoPlay playsInline />
+              <video src={`${itemUrl(selected)}/content`} controls autoPlay playsInline />
             )}
             <figcaption>
               <span>{selected.name}</span>
+              {selected.owner && <span>Uploaded by {ownerLabel(selected.owner)}</span>}
               <span className="muted">
                 {formatBytes(selected.size)}
                 {selected.width && selected.height ? ` · ${selected.width}×${selected.height}` : ''}
                 {' · '}
                 {new Date(selected.createdAt).toLocaleString()}
               </span>
-              <a href={`/api/media/${selected.id}/content`} target="_blank" rel="noreferrer">Open original</a>
+              <a href={`${itemUrl(selected)}/content`} target="_blank" rel="noreferrer">Open original</a>
               <button className="link danger" onClick={() => remove([selected])}>Delete</button>
             </figcaption>
           </figure>

@@ -37,6 +37,31 @@ export interface MediaRecord {
   uploadTokenHash?: string
 }
 
+export interface MediaOwner {
+  /** Identity user id, or `anonymous` for uploads made without an account. */
+  id: string
+  anonymous: boolean
+  email?: string
+  name?: string
+  /** The Identity user no longer exists. */
+  deleted?: boolean
+}
+
+/** What admins see: any user's media, with who uploaded it. */
+export type AdminMediaRecord = MediaRecord & { owner: MediaOwner }
+
+export interface Me {
+  id: string
+  email?: string
+  isAdmin: boolean
+}
+
+export function ownerLabel(owner: MediaOwner): string {
+  if (owner.anonymous) return 'Anonymous'
+  const who = owner.email ?? owner.name ?? owner.id
+  return owner.deleted ? `${who} (deleted user)` : who
+}
+
 export interface CreateUploadRequest {
   name: string
   type: string

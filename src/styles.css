@@ -209,7 +209,11 @@ header {
 
 header h1 {
   font-size: 1.2rem;
-  margin: 0 auto 0 0;
+  margin: 0;
+}
+
+header h1 + .user {
+  margin-left: auto;
 }
 
 header .user {
@@ -217,6 +221,40 @@ header .user {
   align-items: center;
   gap: 0.5rem;
   color: var(--muted);
+}
+
+header .tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-right: auto;
+}
+
+header .tabs button {
+  background: none;
+  color: var(--muted);
+  padding: 0.4rem 0.8rem;
+}
+
+header .tabs button.active {
+  background: var(--tile);
+  color: var(--fg);
+}
+
+header .role {
+  font-size: 0.75rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: white;
+}
+
+select {
+  font: inherit;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
 }
 
 header .user img {
@@ -337,6 +375,30 @@ header .user img {
 .tile.checked .check {
   background: var(--accent);
   border-color: var(--accent);
+}
+
+.tile .owner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 14px 6px 4px;
+  font-size: 0.72rem;
+  text-align: left;
+  color: white;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.65));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  z-index: 1;
+}
+
+.tile .owner.anonymous {
+  font-style: italic;
+}
+
+.tile .owner ~ .badge {
+  bottom: 24px;
 }
 
 .tile .badge {
