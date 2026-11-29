@@ -41,13 +41,19 @@ interface Preview {
   duration?: number
 }
 
-function drawThumbnail(source: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
+function encode(canvas: HTMLCanvasElement, type: string): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, 0.8))
+}
+
+async function drawThumbnail(source: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
   const scale = Math.min(1, THUMBNAIL_EDGE / Math.max(width, height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
   canvas.getContext('2d')!.drawImage(source, 0, 0, canvas.width, canvas.height)
-  return new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8))
+  // Safari can't encode WebP and silently falls back to PNG, which the server rejects.
+  const webp = await encode(canvas, 'image/webp')
+  return webp?.type === 'image/webp' ? webp : encode(canvas, 'image/jpeg')
 }
 
 async function imagePreview(file: File): Promise<Preview> {
