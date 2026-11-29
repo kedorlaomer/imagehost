@@ -1,6 +1,6 @@
 import type { Config, Context } from '@netlify/functions'
 import { checkOrigin, error, json, requireUser } from '../lib/http'
-import { chunkKey, dataStore, getRecord, isMediaId, putRecord, thumbnailKey } from '../lib/storage'
+import { chunkKey, dataStore, getRecordWithEtag, isMediaId, replaceRecord, thumbnailKey } from '../lib/storage'
 
 export default async (req: Request, context: Context) => {
   const forbidden = checkOrigin(req)
@@ -10,8 +10,9 @@ export default async (req: Request, context: Context) => {
 
   const { id } = context.params
   if (!isMediaId(id)) return error(404, 'Not found')
-  const record = await getRecord(user.id, id)
-  if (!record) return error(404, 'Not found')
+  const current = await getRecordWithEtag(user.id, id)
+  if (!current) return error(404, 'Not found')
+  const { record, etag } = current
   if (record.status === 'ready') return json(record)
 
   // Chunks may have been uploaded in parallel, so the record cannot track them; check
@@ -31,7 +32,8 @@ export default async (req: Request, context: Context) => {
 
   const thumbnail = await store.getMetadata(thumbnailKey(user.id, id), { consistency: 'strong' })
   const ready = { ...record, status: 'ready' as const, hasThumbnail: !!thumbnail, completedAt: new Date().toISOString() }
-  await putRecord(user.id, ready)
+  // Conditional, so an upload deleted while this check ran is not brought back.
+  if (!(await replaceRecord(user.id, ready, etag))) return error(409, 'Upload was changed or deleted meanwhile')
   return json(ready)
 }
 

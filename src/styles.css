@@ -52,6 +52,21 @@ button.link {
   padding: 0;
 }
 
+button.secondary {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+}
+
+button.danger {
+  background: var(--danger);
+}
+
+button.link.danger {
+  background: none;
+  color: var(--danger);
+}
+
 input {
   font: inherit;
   width: 100%;
@@ -228,6 +243,36 @@ header .user img {
   color: var(--muted);
 }
 
+.tile.checked {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.tile.checked img {
+  opacity: 0.75;
+}
+
+.tile .check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid white;
+  background: rgb(0 0 0 / 0.35);
+  color: white;
+  font-size: 0.8rem;
+  z-index: 1;
+}
+
+.tile.checked .check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 .tile .badge {
   position: absolute;
   right: 6px;
@@ -279,6 +324,10 @@ header .user img {
 .lightbox figcaption a {
   color: #9bbcff;
   margin-left: auto;
+}
+
+.lightbox figcaption .danger {
+  color: #ff8a8a;
 }
 
 .lightbox .close {

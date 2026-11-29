@@ -11,6 +11,13 @@ interface UploadItem {
 
 const ACCEPT = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',')
 const PARALLEL_FILES = 2
+const PARALLEL_DELETES = 4
+
+async function deleteMedia(id: string): Promise<void> {
+  const res = await fetch(`/api/media/${id}`, { method: 'DELETE', credentials: 'same-origin' })
+  // 404 means it is already gone, which is what the user wanted.
+  if (!res.ok && res.status !== 404) throw new Error(`Delete failed (${res.status})`)
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -27,6 +34,9 @@ export function Gallery() {
   const [loadError, setLoadError] = useState<string>()
   const [uploads, setUploads] = useState<UploadItem[]>([])
   const [selected, setSelected] = useState<MediaRecord | null>(null)
+  const [selecting, setSelecting] = useState(false)
+  const [checked, setChecked] = useState<Set<string>>(new Set())
+  const [deleteError, setDeleteError] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -71,6 +81,41 @@ export function Gallery() {
     await Promise.all(Array.from({ length: PARALLEL_FILES }, worker))
   }
 
+  /** Removes the items from the grid at once, and puts back any whose delete failed. */
+  async function remove(targets: MediaRecord[]) {
+    const label = targets.length === 1 ? `“${targets[0].name}”` : `${targets.length} items`
+    if (targets.length === 0 || !confirm(`Delete ${label} for good? This cannot be undone.`)) return
+
+    const ids = new Set(targets.map((t) => t.id))
+    setItems((list) => list?.filter((item) => !ids.has(item.id)) ?? null)
+    setSelected(null)
+    setChecked(new Set())
+    setSelecting(false)
+    setDeleteError(undefined)
+
+    const queue = [...targets]
+    const failed: MediaRecord[] = []
+    const worker = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        await deleteMedia(next.id).catch(() => failed.push(next))
+      }
+    }
+    await Promise.all(Array.from({ length: PARALLEL_DELETES }, worker))
+
+    if (failed.length > 0) {
+      setItems((list) => [...failed, ...(list ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+      setDeleteError(`Could not delete ${failed.length === 1 ? `“${failed[0].name}”` : `${failed.length} items`}. Please try again.`)
+    }
+  }
+
+  function toggle(id: string) {
+    setChecked((set) => {
+      const next = new Set(set)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  }
+
   function onDrop(e: DragEvent) {
     e.preventDefault()
     setDragging(false)
@@ -90,8 +135,37 @@ export function Gallery() {
       onDrop={onDrop}
     >
       <div className="toolbar">
-        <button onClick={() => inputRef.current?.click()}>Upload</button>
-        <span className="muted">or drop images and videos anywhere</span>
+        {selecting ? (
+          <>
+            <button
+              className="danger"
+              disabled={checked.size === 0}
+              onClick={() => remove(items?.filter((item) => checked.has(item.id)) ?? [])}
+            >
+              Delete {checked.size || ''}
+            </button>
+            <button
+              className="link"
+              onClick={() => {
+                setSelecting(false)
+                setChecked(new Set())
+              }}
+            >
+              Cancel
+            </button>
+            <span className="muted">{checked.size} selected</span>
+          </>
+        ) : (
+          <>
+            <button onClick={() => inputRef.current?.click()}>Upload</button>
+            {!!items?.length && (
+              <button className="secondary" onClick={() => setSelecting(true)}>
+                Select
+              </button>
+            )}
+            <span className="muted">or drop images and videos anywhere</span>
+          </>
+        )}
         <input
           ref={inputRef}
           type="file"
@@ -123,13 +197,20 @@ export function Gallery() {
       )}
 
       {loadError && <p className="error">{loadError}</p>}
+      {deleteError && <p className="error">{deleteError}</p>}
       {items === null && !loadError && <p className="muted">Loading…</p>}
       {items?.length === 0 && uploads.length === 0 && <p className="empty muted">Nothing here yet. Upload your first photo or video.</p>}
 
       <ul className="grid">
         {items?.map((item) => (
           <li key={item.id}>
-            <button className="tile" onClick={() => setSelected(item)} title={item.name}>
+            <button
+              className={`tile${checked.has(item.id) ? ' checked' : ''}`}
+              onClick={() => (selecting ? toggle(item.id) : setSelected(item))}
+              title={item.name}
+              aria-pressed={selecting ? checked.has(item.id) : undefined}
+            >
+              {selecting && <span className="check" aria-hidden>{checked.has(item.id) ? '✓' : ''}</span>}
               {item.hasThumbnail ? (
                 <img src={`/api/media/${item.id}/thumbnail`} alt={item.name} loading="lazy" />
               ) : (
@@ -158,6 +239,7 @@ export function Gallery() {
                 {new Date(selected.createdAt).toLocaleString()}
               </span>
               <a href={`/api/media/${selected.id}/content`} target="_blank" rel="noreferrer">Open original</a>
+              <button className="link danger" onClick={() => remove([selected])}>Delete</button>
             </figcaption>
           </figure>
           <button className="close" aria-label="Close" onClick={() => setSelected(null)}>×</button>

@@ -14,6 +14,7 @@ if (!base || files.length === 0) {
 }
 
 const TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.mp4': 'video/mp4', '.webm': 'video/webm' }
+const THUMBNAIL = Buffer.from('UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=', 'base64') // 1x1 WebP
 const origin = new URL(base).origin
 const auth = {
   ...(process.env.AUTH_COOKIE && { cookie: process.env.AUTH_COOKIE }),
@@ -47,6 +48,8 @@ for (const file of files) {
 
   const early = await fetch(`${base}/api/uploads/${id}/complete`, { method: 'POST', headers: { origin, ...auth } })
   check(early.status === 409, 'completing before chunks arrive is refused')
+
+  await call(`/api/uploads/${id}/thumbnail`, { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: THUMBNAIL })
 
   await Promise.all(
     Array.from({ length: chunkCount }, (_, i) =>
@@ -88,6 +91,44 @@ for (const file of files) {
 
   const beyond = await fetch(`${base}/api/media/${id}/content`, { headers: { ...auth, range: `bytes=${bytes.length}-` } })
   check(beyond.status === 416, 'range past the end is 416')
+
+  const thumb = await call(`/api/media/${id}/thumbnail`)
+  check(Buffer.compare(new Uint8Array(await thumb.arrayBuffer()), THUMBNAIL) === 0, 'thumbnail is served')
+
+  const crossSiteDelete = await fetch(`${base}/api/media/${id}`, { method: 'DELETE', headers: { ...auth, origin: 'https://evil.example' } })
+  check(crossSiteDelete.status === 403, 'cross-origin delete is 403')
+  const anonymousDelete = await fetch(`${base}/api/media/${id}`, { method: 'DELETE', headers: { origin } })
+  check(anonymousDelete.status === 401, 'anonymous delete is 401')
+
+  const deleted = await call(`/api/media/${id}`, { method: 'DELETE' })
+  check(deleted.status === 204, 'delete returns 204')
+  const after = await (await call('/api/media')).json()
+  check(!after.items.some((item) => item.id === id), 'gone from the overview')
+  for (const path of [`/api/media/${id}/content`, `/api/media/${id}/thumbnail`, `/api/media/${id}`]) {
+    const res = await fetch(base + path, { method: path.endsWith(id) ? 'DELETE' : 'GET', headers: { origin, ...auth } })
+    check(res.status === 404, `${path.endsWith(id) ? 'DELETE' : 'GET'} ${path.replace(id, ':id')} is 404 afterwards`)
+  }
+}
+
+// A delete racing a finishing upload must not resurrect the item.
+{
+  const { id } = await (
+    await call('/api/uploads', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'race.jpg', type: 'image/jpeg', size: 10 }),
+    })
+  ).json()
+  await call(`/api/uploads/${id}/chunks/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: new Uint8Array(10),
+  })
+  await call(`/api/media/${id}`, { method: 'DELETE' })
+  const complete = await fetch(`${base}/api/uploads/${id}/complete`, { method: 'POST', headers: { origin, ...auth } })
+  check(complete.status === 404, 'completing a deleted upload is refused')
+  const { items } = await (await call('/api/media')).json()
+  check(!items.some((item) => item.id === id), 'deleted upload stays gone')
 }
 
 const anonymous = await fetch(`${base}/api/media`)
