@@ -9,6 +9,10 @@ export const dataStore = () => getStore({ name: 'media-data' })
 
 // Every key starts with the owner's Identity user id, which is what keeps one
 // user's media invisible to everyone else.
+//
+// Anonymous uploads are filed under this owner instead. Identity user ids are UUIDs,
+// so it can never collide with a real user, and no signed-in request ever reads it.
+export const ANONYMOUS_OWNER = 'anonymous'
 export const recordPrefix = (userId: string) => `${userId}/`
 export const recordKey = (userId: string, id: string) => `${userId}/${id}`
 /** Every data blob (chunks and thumbnail) of one media item lives under this prefix. */

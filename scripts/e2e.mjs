@@ -131,6 +131,71 @@ for (const file of files) {
   check(!items.some((item) => item.id === id), 'deleted upload stays gone')
 }
 
+// Anonymous uploads: write-only, images only, every step guarded by the upload token.
+{
+  const image = new Uint8Array(await readFile(files.find((f) => TYPES[extname(f).toLowerCase()]?.startsWith('image/'))))
+  const anon = (path, init = {}) => fetch(base + path, { ...init, headers: { origin, ...init.headers } })
+
+  const video = await anon('/api/anonymous/uploads', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'v.mp4', type: 'video/mp4', size: 1000 }),
+  })
+  check(video.status === 415, 'anonymous video upload is refused')
+
+  const created = await anon('/api/anonymous/uploads', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'anon.jpg', type: 'image/jpeg', size: image.length }),
+  })
+  const { id, uploadToken, chunkSize, chunkCount } = await created.json()
+  check(created.status === 201 && /^[0-9a-f]{64}$/.test(uploadToken), 'anonymous upload gets a token')
+
+  const chunk = (headers) =>
+    anon(`/api/anonymous/uploads/${id}/chunks/0`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream', ...headers },
+      body: image.slice(0, chunkSize),
+    })
+  check((await chunk({})).status === 401, 'chunk without token is 401')
+  check((await chunk({ 'x-upload-token': '0'.repeat(64) })).status === 401, 'chunk with wrong token is 401')
+  check(chunkCount === 1 && (await chunk({ 'x-upload-token': uploadToken })).status === 200, 'chunk with token is accepted')
+
+  const thumb = await anon(`/api/anonymous/uploads/${id}/thumbnail`, {
+    method: 'PUT',
+    headers: { 'content-type': 'image/webp', 'x-upload-token': uploadToken },
+    body: THUMBNAIL,
+  })
+  check(thumb.status === 200, 'anonymous thumbnail is accepted')
+
+  const noTokenComplete = await anon(`/api/anonymous/uploads/${id}/complete`, { method: 'POST' })
+  check(noTokenComplete.status === 401, 'complete without token is 401')
+  const complete = await anon(`/api/anonymous/uploads/${id}/complete`, { method: 'POST', headers: { 'x-upload-token': uploadToken } })
+  const done = await complete.json()
+  check(complete.status === 200 && done.status === 'ready' && Object.keys(done).length === 2, 'anonymous upload completes, revealing only id and status')
+
+  const again = await chunk({ 'x-upload-token': uploadToken })
+  check(again.status === 401 || again.status === 409, `finished anonymous upload accepts no more writes (${again.status})`)
+
+  for (const [method, path] of [
+    ['GET', `/api/media/${id}/content`],
+    ['GET', `/api/media/${id}/thumbnail`],
+    ['DELETE', `/api/media/${id}`],
+    ['GET', `/api/anonymous/uploads/${id}`],
+  ]) {
+    const res = await fetch(base + path, { method, headers: { origin } })
+    // A 200 here can only be the single-page app's index.html fallback, never media.
+    const refused = res.status === 401 || res.status === 404 || res.status === 405 || res.headers.get('content-type')?.startsWith('text/html')
+    check(refused, `anonymous ${method} ${path.replace(id, ':id')} is refused (${res.status} ${res.headers.get('content-type')})`)
+  }
+  const { items } = await (await call('/api/media')).json()
+  check(!items.some((item) => item.id === id), 'anonymous upload is not in a signed-in gallery')
+  const asUser = await fetch(`${base}/api/media/${id}/content`, { headers: auth })
+  check(asUser.status === 404, 'signed-in user cannot read the anonymous upload')
+  const userDelete = await fetch(`${base}/api/media/${id}`, { method: 'DELETE', headers: { origin, ...auth } })
+  check(userDelete.status === 404, 'signed-in user cannot delete the anonymous upload')
+}
+
 const anonymous = await fetch(`${base}/api/media`)
 check(anonymous.status === 401, 'anonymous overview is 401')
 const crossSite = await fetch(`${base}/api/uploads`, {

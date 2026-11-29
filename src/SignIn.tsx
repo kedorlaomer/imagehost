@@ -1,5 +1,6 @@
 import { AuthError, login, oauthLogin, requestPasswordRecovery, signup, updateUser } from '@netlify/identity'
 import { useState, type FormEvent } from 'react'
+import { AnonymousUpload } from './AnonymousUpload'
 
 type Mode = 'login' | 'signup' | 'forgot'
 
@@ -90,6 +91,8 @@ export function SignIn({ initialError }: { initialError?: string }) {
           </>
         )}
       </p>
+
+      <AnonymousUpload />
     </main>
   )
 }

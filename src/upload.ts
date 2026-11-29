@@ -27,8 +27,8 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn()
     } catch (e) {
-      // 4xx responses won't get better by retrying; network errors and 5xx might.
-      if (attempt >= MAX_ATTEMPTS || (e instanceof UploadError && e.status < 500)) throw e
+      // 4xx responses won't get better by retrying; network errors, 5xx and rate limits might.
+      if (attempt >= MAX_ATTEMPTS || (e instanceof UploadError && e.status < 500 && e.status !== 429)) throw e
       await new Promise((r) => setTimeout(r, 500 * 2 ** attempt))
     }
   }
@@ -92,29 +92,51 @@ async function preview(file: File, kind: MediaKind): Promise<Preview> {
   }
 }
 
-export function validate(file: File): string | null {
+export function validate(file: File, options: { imagesOnly?: boolean } = {}): string | null {
   const kind = kindOf(file.type)
-  if (!kind) return `${file.name}: unsupported type ${file.type || '(unknown)'}`
+  if (!kind || (options.imagesOnly && kind !== 'image')) return `${file.name}: unsupported type ${file.type || '(unknown)'}`
   if (file.size === 0) return `${file.name}: file is empty`
   if (file.size > maxBytesFor(kind)) return `${file.name}: larger than ${maxBytesFor(kind) / 1024 / 1024} MB`
   return null
 }
 
-export async function uploadFile(file: File, onProgress: (fraction: number) => void): Promise<MediaRecord> {
+interface CreatedUpload {
+  id: string
+  chunkSize: number
+  chunkCount: number
+  /** Only for anonymous uploads: authorizes the remaining requests of this upload. */
+  uploadToken?: string
+}
+
+/** Signed-in uploads end up in the user's gallery; anonymous ones are write-only. */
+export function uploadFile(file: File, onProgress: (fraction: number) => void): Promise<MediaRecord> {
+  return upload('/api/uploads', file, onProgress)
+}
+
+export async function uploadAnonymously(file: File, onProgress: (fraction: number) => void): Promise<void> {
+  await upload('/api/anonymous/uploads', file, onProgress)
+}
+
+async function upload<T>(base: string, file: File, onProgress: (fraction: number) => void): Promise<T> {
   const kind = kindOf(file.type)
   if (!kind) throw new UploadError(`Unsupported type ${file.type}`, 415)
 
   const { thumbnail, ...dimensions } = await preview(file, kind)
   const request: CreateUploadRequest = { name: file.name, type: file.type, size: file.size, ...dimensions }
-  const { id, chunkSize, chunkCount } = await api<{ id: string; chunkSize: number; chunkCount: number }>('/api/uploads', {
+  const { id, chunkSize, chunkCount, uploadToken } = await api<CreatedUpload>(base, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
   })
+  const tokenHeader: Record<string, string> = uploadToken ? { 'X-Upload-Token': uploadToken } : {}
 
   if (thumbnail) {
     await withRetry(() =>
-      api(`/api/uploads/${id}/thumbnail`, { method: 'PUT', headers: { 'Content-Type': thumbnail.type }, body: thumbnail }),
+      api(`${base}/${id}/thumbnail`, {
+        method: 'PUT',
+        headers: { 'Content-Type': thumbnail.type, ...tokenHeader },
+        body: thumbnail,
+      }),
     )
   }
 
@@ -126,9 +148,9 @@ export async function uploadFile(file: File, onProgress: (fraction: number) => v
       const index = next++
       const body = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize))
       await withRetry(() =>
-        api(`/api/uploads/${id}/chunks/${index}`, {
+        api(`${base}/${id}/chunks/${index}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
+          headers: { 'Content-Type': 'application/octet-stream', ...tokenHeader },
           body,
         }),
       )
@@ -137,5 +159,5 @@ export async function uploadFile(file: File, onProgress: (fraction: number) => v
   }
   await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, chunkCount) }, worker))
 
-  return withRetry(() => api<MediaRecord>(`/api/uploads/${id}/complete`, { method: 'POST' }))
+  return withRetry(() => api<T>(`${base}/${id}/complete`, { method: 'POST', headers: tokenHeader }))
 }

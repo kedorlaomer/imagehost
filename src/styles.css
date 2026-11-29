@@ -131,6 +131,72 @@ input {
   color: var(--muted);
 }
 
+/* Anonymous upload */
+
+.anonymous {
+  margin-top: 2.5rem;
+  padding: 1.2rem;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.anonymous.dragging {
+  border-color: var(--accent);
+  outline: 2px dashed var(--accent);
+}
+
+.anonymous h2 {
+  font-size: 1rem;
+  margin: 0 0 0.3rem;
+}
+
+.anonymous p {
+  margin: 0 0 0.9rem;
+  font-size: 0.9rem;
+}
+
+.anonymous-list {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.anonymous-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.9rem;
+}
+
+.anonymous-list img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--tile);
+}
+
+.anonymous-list .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.anonymous-list progress {
+  width: 5rem;
+}
+
+.anonymous-list .state {
+  color: var(--accent);
+}
+
+.anonymous-list li.failed .name {
+  color: var(--danger);
+}
+
 /* Signed in */
 
 header {

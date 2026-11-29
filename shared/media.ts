@@ -30,6 +30,11 @@ export interface MediaRecord {
   height?: number
   /** Seconds, videos only. */
   duration?: number
+  /**
+   * Server-only. SHA-256 of the secret that authorizes the remaining steps of an
+   * anonymous upload; removed once the upload completes.
+   */
+  uploadTokenHash?: string
 }
 
 export interface CreateUploadRequest {
