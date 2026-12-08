@@ -39,3 +39,14 @@ export function checkOrigin(req: Request): Response | null {
     throw e
   }
 }
+
+/** Parses a JSON object body, or returns a 400 response. */
+export async function readJson<T extends object>(req: Request): Promise<Partial<T> | Response> {
+  try {
+    const body = await req.json()
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body as Partial<T>
+  } catch {
+    // Answered below.
+  }
+  return error(400, 'Invalid JSON')
+}

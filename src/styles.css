@@ -466,3 +466,250 @@ header .user img {
   line-height: 1;
   background: none;
 }
+
+textarea {
+  font: inherit;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  resize: vertical;
+}
+
+.tag {
+  margin-left: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: normal;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--tile);
+  color: var(--muted);
+}
+
+/* Labels in the gallery */
+
+.lightbox figcaption .chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.chip {
+  font-size: 0.8rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.15);
+}
+
+.lightbox figcaption button.link {
+  color: #9bbcff;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.5);
+  z-index: 20;
+}
+
+.dialog {
+  width: min(26rem, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 1.2rem;
+  border-radius: 12px;
+  background: var(--bg);
+  display: grid;
+  gap: 0.8rem;
+}
+
+.dialog h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+
+.label-picker ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 40vh;
+  overflow: auto;
+  display: grid;
+  gap: 0.15rem;
+}
+
+.label-picker li label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  cursor: pointer;
+}
+
+.label-picker li input {
+  width: auto;
+  margin: 0;
+}
+
+.dialog .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+/* Labels page */
+
+.labels-page {
+  padding: 1.5rem;
+  max-width: 60rem;
+}
+
+.labels-page .toolbar input {
+  max-width: 20rem;
+  margin: 0;
+}
+
+.label-list {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0 0;
+  display: grid;
+  gap: 1rem;
+}
+
+.label-card {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.label-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.label-head .label-name {
+  flex: 1;
+  margin: 0;
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+
+.publications {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: 0.8rem;
+}
+
+.publication {
+  padding: 0.8rem;
+  border-radius: 8px;
+  background: var(--tile);
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+}
+
+.publication.off {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.publication.off h4 {
+  flex-basis: 100%;
+}
+
+.publication.disabled .copy-link {
+  opacity: 0.5;
+}
+
+.publication h4 {
+  margin: 0;
+}
+
+.publication .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.publication .row label {
+  flex: 1;
+}
+
+.copy-link {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.copy-link input {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.admin-labels {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.admin-labels th,
+.admin-labels td {
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.admin-publication {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* Published album */
+
+.album header {
+  padding: 1rem 1.5rem;
+}
+
+.album header h1 + .muted {
+  margin-left: auto;
+}
+
+.album-description {
+  margin: 1rem 1.5rem 0;
+  white-space: pre-line;
+}
+
+.album .grid {
+  padding: 1.5rem;
+}
+
+.lightbox .nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 2.5rem;
+  line-height: 1;
+  padding: 0.5rem 0.8rem;
+  background: rgb(0 0 0 / 0.3);
+}
+
+.lightbox .nav.prev {
+  left: 0.5rem;
+}
+
+.lightbox .nav.next {
+  right: 0.5rem;
+}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
+import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { labelApi, useLabels } from './labelApi'
 import { uploadFile, validate } from './upload'
 
 /** In the admin view every item carries its uploader; in the user's own view none does. */
@@ -51,6 +53,11 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
   const [deleteError, setDeleteError] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  // Labels belong to the user's own media; the admin view has none.
+  const { labels, error: labelError, setError: setLabelError, reload: reloadLabels, run } = useLabels(!isAll)
+  const [labelFilter, setLabelFilter] = useState('')
+  /** Media ids whose labels are being edited. */
+  const [labelling, setLabelling] = useState<string[] | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -78,7 +85,32 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
     return [...counts.values()].sort((a, b) => ownerLabel(a.owner).localeCompare(ownerLabel(b.owner)))
   }, [items])
 
-  const visible = ownerFilter ? (items ?? []).filter((item) => item.owner?.id === ownerFilter) : items
+  const filterLabel = labels?.find((l) => l.id === labelFilter)
+  const labelsOf = useMemo(() => {
+    const byMedia = new Map<string, string[]>()
+    for (const label of labels ?? []) {
+      for (const { mediaId } of label.items) byMedia.set(mediaId, [...(byMedia.get(mediaId) ?? []), label.name])
+    }
+    return byMedia
+  }, [labels])
+
+  let visible = ownerFilter ? (items ?? []).filter((item) => item.owner?.id === ownerFilter) : items
+  if (filterLabel) {
+    const on = new Set(filterLabel.items.map((item) => item.mediaId))
+    visible = visible?.filter((item) => on.has(item.id)) ?? null
+  }
+
+  async function applyLabels(mediaIds: string[], { add, remove, create }: LabelChanges) {
+    setLabelError(undefined)
+    for (const id of new Set([...add.keys(), ...remove.keys()])) {
+      const result = await run(() => labelApi.items(id, { add: add.get(id), remove: remove.get(id) }))
+      if (!result) return
+    }
+    if (create && !(await run(() => labelApi.create({ name: create, mediaIds })))) return
+    setLabelling(null)
+    setChecked(new Set())
+    setSelecting(false)
+  }
 
   const patchUpload = (key: string, patch: Partial<UploadItem>) =>
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)))
@@ -128,6 +160,8 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
     }
     await Promise.all(Array.from({ length: PARALLEL_DELETES }, worker))
 
+    // Deleted media drops off its labels; reloading keeps the label counts right.
+    if (!isAll) reloadLabels()
     if (failed.length > 0) {
       setItems((list) => [...failed, ...(list ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
       setDeleteError(`Could not delete ${failed.length === 1 ? `“${failed[0].name}”` : `${failed.length} items`}. Please try again.`)
@@ -171,6 +205,11 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
             >
               Delete {checked.size || ''}
             </button>
+            {!isAll && (
+              <button className="secondary" disabled={checked.size === 0 || !labels} onClick={() => setLabelling([...checked])}>
+                Label…
+              </button>
+            )}
             <button
               className="link"
               onClick={() => {
@@ -200,7 +239,19 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
                 ))}
               </select>
             ) : (
-              <span className="muted">or drop images and videos anywhere</span>
+              <>
+                {!!labels?.length && (
+                  <select value={labelFilter} onChange={(e) => setLabelFilter(e.target.value)} aria-label="Filter by label">
+                    <option value="">All media ({items?.length ?? 0})</option>
+                    {labels.map((label) => (
+                      <option key={label.id} value={label.id}>
+                        {label.name} ({label.items.length})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span className="muted">or drop images and videos anywhere</span>
+              </>
             )}
           </>
         )}
@@ -236,6 +287,8 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
 
       {loadError && <p className="error">{loadError}</p>}
       {deleteError && <p className="error">{deleteError}</p>}
+      {labelError && <p className="error">{labelError}</p>}
+      {filterLabel && visible?.length === 0 && <p className="empty muted">Nothing is labelled “{filterLabel.name}” yet.</p>}
       {items === null && !loadError && <p className="muted">Loading…</p>}
       {items?.length === 0 && uploads.length === 0 && (
         <p className="empty muted">{isAll ? 'Nobody has uploaded anything yet.' : 'Nothing here yet. Upload your first photo or video.'}</p>
@@ -274,6 +327,18 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
             <figcaption>
               <span>{selected.name}</span>
               {selected.owner && <span>Uploaded by {ownerLabel(selected.owner)}</span>}
+              {!isAll && (
+                <span className="chips">
+                  {labelsOf.get(selected.id)?.map((name) => (
+                    <span key={name} className="chip">
+                      {name}
+                    </span>
+                  ))}
+                  <button className="link" disabled={!labels} onClick={() => setLabelling([selected.id])}>
+                    {labelsOf.has(selected.id) ? 'Edit labels' : 'Add label'}
+                  </button>
+                </span>
+              )}
               <span className="muted">
                 {formatBytes(selected.size)}
                 {selected.width && selected.height ? ` · ${selected.width}×${selected.height}` : ''}
@@ -286,6 +351,19 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
           </figure>
           <button className="close" aria-label="Close" onClick={() => setSelected(null)}>×</button>
         </div>
+      )}
+
+      {labelling && labels && (
+        <LabelPicker
+          labels={labels}
+          mediaIds={labelling}
+          error={labelError}
+          onApply={(changes) => applyLabels(labelling, changes)}
+          onClose={() => {
+            setLabelling(null)
+            setLabelError(undefined)
+          }}
+        />
       )}
     </section>
   )

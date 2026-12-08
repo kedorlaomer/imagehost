@@ -9,6 +9,29 @@ Netlify Blobs for storage and Netlify Identity for accounts.
 
 Images can be up to 16 MB (JPEG, PNG, GIF, WebP, AVIF). Videos can be up to 200 MB (MP4, WebM, QuickTime).
 
+## Labels, feeds and albums
+
+Signed-in users can put labels on their media; an item can carry any number of labels.
+Each label can be published as one RSS feed and one photo album, managed on the
+Labels tab:
+
+- A feed or album has its own title and a random URL (`/feeds/<id>`, `/albums/<id>`).
+  Renaming the label changes neither.
+- Access is either **public** (anyone with the URL) or **token** (the URL also needs
+  `?token=…`). Rotating the token revokes every link handed out with the old one,
+  including links to single files, which carry the token too.
+- A feed or album can be switched off and on again under the same URL, or deleted;
+  a deleted one never comes back under its old URL.
+- Items are ordered by when they were labelled, newest first. Feeds list the newest
+  100 items, with the file as enclosure, so labelling an old photo makes a new entry.
+- Deleting media takes it out of every feed and album at once. Deleting a label keeps
+  its media and takes its feed and album offline.
+- Admins see everyone's labels on the All labels tab and can switch off or delete
+  any feed, album or label. They never see access tokens.
+
+Labels live in the `labels` blob store (one JSON blob per label, keyed by owner),
+and `label-publications` maps a feed or album id back to its label.
+
 ## How uploads work
 
 Function request bodies are capped at 6 MB, so the browser splits each file into 4 MiB
@@ -21,16 +44,17 @@ chunks. An upload goes through these steps:
 
 Anonymous uploads follow the same steps under `/api/anonymous/uploads`, using a per-upload
 token. A daily scheduled function (`cleanup`) deletes uploads that were abandoned and
-data that no record points to.
+data that no record points to, takes deleted media off labels and removes feed and
+album ids whose label is gone.
 
 ## Layout
 
 ```
 src/              React frontend
-shared/media.ts   types and limits shared by browser and functions
+shared/           types and limits shared by browser and functions
 netlify/functions one file per API route
-netlify/lib       auth, storage, upload and streaming helpers
-scripts/          end-to-end API checks (e2e.mjs, e2e-admin.mjs)
+netlify/lib       auth, storage, upload, label and streaming helpers
+scripts/          end-to-end API checks (e2e.mjs, e2e-admin.mjs, e2e-labels.mjs)
 ```
 
 ## Development

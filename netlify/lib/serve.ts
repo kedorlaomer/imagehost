@@ -9,6 +9,9 @@ const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 // The content of a media id never changes, so the browser may keep it.
 const CACHE_CONTROL = 'private, max-age=31536000, immutable'
+// Shared through a feed or album, the same bytes may stop being visible to this URL
+// (label removed, publication disabled), so a browser should check back now and then.
+export const SHARED_CACHE_CONTROL = 'private, max-age=3600'
 
 type ByteRange = { start: number; end: number }
 
@@ -58,7 +61,7 @@ function streamBytes(userId: string, record: MediaRecord, { start, end }: ByteRa
 }
 
 /** Serves a finished media item's bytes, honouring Range requests. */
-export async function serveContent(ownerId: string, id: string, req: Request): Promise<Response> {
+export async function serveContent(ownerId: string, id: string, req: Request, cacheControl = CACHE_CONTROL): Promise<Response> {
   // Config's `method` can't list HEAD, so methods are filtered here instead.
   if (req.method !== 'GET' && req.method !== 'HEAD') return error(405, 'Method not allowed')
   const record = await getRecord(ownerId, id)
@@ -72,7 +75,7 @@ export async function serveContent(ownerId: string, id: string, req: Request): P
   const headers = new Headers({
     'Content-Type': record.type,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': CACHE_CONTROL,
+    'Cache-Control': cacheControl,
     'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`,
     'X-Content-Type-Options': 'nosniff',
   })
@@ -97,7 +100,7 @@ export async function serveContent(ownerId: string, id: string, req: Request): P
  * Serves a media item's thumbnail. Thumbnail reads are edge-cached and may outlive a
  * delete by up to 60 s; the strongly consistent record decides whether the item exists.
  */
-export async function serveThumbnail(ownerId: string, id: string): Promise<Response> {
+export async function serveThumbnail(ownerId: string, id: string, cacheControl = CACHE_CONTROL): Promise<Response> {
   if (!(await getRecord(ownerId, id))) return error(404, 'Not found')
   const thumbnail = await dataStore().getWithMetadata(thumbnailKey(ownerId, id), { type: 'arrayBuffer' })
   if (!thumbnail) return error(404, 'Not found')
@@ -105,7 +108,7 @@ export async function serveThumbnail(ownerId: string, id: string): Promise<Respo
   return new Response(thumbnail.data, {
     headers: {
       'Content-Type': String(thumbnail.metadata.type ?? 'image/webp'),
-      'Cache-Control': CACHE_CONTROL,
+      'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
     },
   })

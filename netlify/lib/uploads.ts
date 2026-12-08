@@ -9,6 +9,7 @@ import {
   type CreateUploadRequest,
   type MediaRecord,
 } from '../../shared/media'
+import { randomHex, sha256 } from './crypto'
 import { error, json } from './http'
 import { chunkKey, dataStore, getRecord, getRecordWithEtag, newMediaId, putRecord, replaceRecord, thumbnailKey } from './storage'
 
@@ -16,15 +17,6 @@ const optionalPositive = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 
 export const UPLOAD_TOKEN_HEADER = 'x-upload-token'
-
-async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-function randomToken(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('')
-}
 
 /**
  * Anonymous uploads have no user to tie them to, so `createUpload` hands out a random
@@ -61,7 +53,7 @@ export async function createUpload(
     return error(413, `${kind === 'image' ? 'Images' : 'Videos'} may be at most ${maxBytesFor(kind) / 1024 / 1024} MB`)
   }
 
-  const uploadToken = options.withToken ? randomToken() : undefined
+  const uploadToken = options.withToken ? randomHex(32) : undefined
   const record: MediaRecord = {
     id: newMediaId(),
     name,

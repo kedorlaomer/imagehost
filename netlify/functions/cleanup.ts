@@ -1,5 +1,7 @@
 import type { Config } from '@netlify/functions'
+import type { LabelItem } from '../../shared/labels'
 import type { MediaRecord } from '../../shared/media'
+import { labelStore, publicationStore, updateLabel, type PublicationIndexEntry, type StoredLabel } from '../lib/labels'
 import { dataStore, deleteMedia, deleteMediaData, recordStore } from '../lib/storage'
 
 // Uploads that haven't completed after this long are treated as abandoned.
@@ -55,8 +57,51 @@ export default async () => {
     orphanBlobs += await deleteMediaData(userId, id)
   }
 
+  // 3. Labels: deleting media leaves its label entries behind (every read filters them
+  // out), so take them off for good here. Step 1 always lists every record, so `live`
+  // is complete as of its start; items labelled since then are left for the next run.
+  const isDead = (userId: string, item: LabelItem) =>
+    !live.has(`${userId}/${item.mediaId}`) && Date.parse(item.addedAt) < started
+  let prunedItems = 0
+  const publications = new Map<string, string>()
+  for await (const page of labelStore().list({ paginate: true })) {
+    for (const { key } of page.blobs) {
+      if (outOfTime()) continue
+      const userId = key.slice(0, key.indexOf('/'))
+      const label = (await labelStore().get(key, { type: 'json' })) as StoredLabel | null
+      if (!label) continue
+      for (const p of [label.feed, label.album]) if (p) publications.set(p.id, key)
+      const dead = label.items.filter((item) => isDead(userId, item)).length
+      if (dead === 0) continue
+      // Recomputed inside the update, in case the label changed since it was read.
+      await updateLabel(userId, label.id, (current) => ({
+        ...current,
+        items: current.items.filter((item) => !isDead(userId, item)),
+      }))
+      prunedItems += dead
+    }
+  }
+
+  // 4. Publication index entries whose label no longer names them, e.g. a label delete
+  // that failed halfway. Only judged if step 3 saw every label, and entries younger
+  // than the grace period are left alone so a publication being created is not raced.
+  let orphanPublications = 0
+  if (!outOfTime()) {
+    for await (const page of publicationStore().list({ paginate: true })) {
+      for (const { key } of page.blobs) {
+        if (outOfTime() || publications.has(key)) continue
+        const entry = (await publicationStore().get(key, { type: 'json' })) as PublicationIndexEntry | null
+        if (entry && started - Date.parse(entry.createdAt) > ORPHAN_GRACE_MS) {
+          await publicationStore().delete(key)
+          orphanPublications++
+        }
+      }
+    }
+  }
+
   console.log(
-    `cleanup: ${abandoned} abandoned upload(s), ${orphanBlobs} orphaned blob(s) in ${orphans.size} item(s), ${Date.now() - started} ms` +
+    `cleanup: ${abandoned} abandoned upload(s), ${orphanBlobs} orphaned blob(s) in ${orphans.size} item(s), ` +
+      `${prunedItems} deleted item(s) taken off labels, ${orphanPublications} orphaned publication(s), ${Date.now() - started} ms` +
       (outOfTime() ? ' (time budget reached, continuing next run)' : ''),
   )
 }

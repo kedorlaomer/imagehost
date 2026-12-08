@@ -1,7 +1,8 @@
 import { logout } from '@netlify/identity'
 import { useEffect, useState } from 'react'
 import type { Me } from '../shared/media'
-import { Gallery, type GalleryMode } from './Gallery'
+import { Gallery } from './Gallery'
+import { AdminLabels, Labels } from './Labels'
 import { SetNewPassword, SignIn } from './SignIn'
 import { useAuth } from './useAuth'
 
@@ -23,31 +24,37 @@ function useIsAdmin(userId: string | undefined): boolean {
   return isAdmin
 }
 
+type View = 'mine' | 'labels' | 'all' | 'all-labels'
+
+const VIEWS: { view: View; title: string; adminOnly?: boolean }[] = [
+  { view: 'mine', title: 'My media' },
+  { view: 'labels', title: 'Labels' },
+  { view: 'all', title: 'All media', adminOnly: true },
+  { view: 'all-labels', title: 'All labels', adminOnly: true },
+]
+
 export function App() {
   const auth = useAuth()
   const isAdmin = useIsAdmin(auth.status === 'signed-in' ? auth.user.id : undefined)
-  const [mode, setMode] = useState<GalleryMode>('mine')
+  const [mode, setMode] = useState<View>('mine')
 
   if (auth.status === 'loading') return <p className="muted center">Loading…</p>
   if (auth.status === 'signed-out') return <SignIn initialError={auth.error} />
   if (auth.status === 'recovery') return <SetNewPassword onDone={() => location.reload()} />
 
   const { user } = auth
-  const view = isAdmin ? mode : 'mine'
+  const view = isAdmin || (mode !== 'all' && mode !== 'all-labels') ? mode : 'mine'
   return (
     <>
       <header>
         <h1>Media</h1>
-        {isAdmin && (
-          <nav className="tabs" aria-label="View">
-            <button className={view === 'mine' ? 'active' : undefined} onClick={() => setMode('mine')}>
-              My media
+        <nav className="tabs" aria-label="View">
+          {VIEWS.filter((v) => isAdmin || !v.adminOnly).map((v) => (
+            <button key={v.view} className={view === v.view ? 'active' : undefined} onClick={() => setMode(v.view)}>
+              {v.title}
             </button>
-            <button className={view === 'all' ? 'active' : undefined} onClick={() => setMode('all')}>
-              All media
-            </button>
-          </nav>
-        )}
+          ))}
+        </nav>
         <span className="user">
           {user.pictureUrl && <img src={user.pictureUrl} alt="" referrerPolicy="no-referrer" />}
           {user.name ?? user.email}
@@ -55,7 +62,9 @@ export function App() {
         </span>
         <button className="link" onClick={() => logout()}>Sign out</button>
       </header>
-      <Gallery key={`${user.id}:${view}`} mode={view} />
+      {(view === 'mine' || view === 'all') && <Gallery key={`${user.id}:${view}`} mode={view} />}
+      {view === 'labels' && <Labels key={user.id} />}
+      {view === 'all-labels' && <AdminLabels key={user.id} />}
     </>
   )
 }
