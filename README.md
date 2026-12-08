@@ -5,7 +5,7 @@ Netlify Blobs for storage and Netlify Identity for accounts.
 
 - **Signed-in users** upload images and videos to their own gallery, view them and delete them.
 - **Anonymous visitors** can upload images, but cannot read or delete them afterwards. These uploads are rate-limited per IP.
-- **Admins** (Identity role `admin`) see everyone's media, including who uploaded it, and can delete any of it.
+- **Admins** (Identity role `admin`) see everyone's media, including who uploaded it, and can label or delete any of it.
 
 Images can be up to 16 MB (JPEG, PNG, GIF, WebP, AVIF). Videos can be up to 200 MB (MP4, WebM, QuickTime).
 
@@ -28,6 +28,9 @@ Labels tab:
   its media and takes its feed and album offline.
 - Admins see everyone's labels on the All labels tab and can switch off or delete
   any feed, album or label. They never see access tokens.
+- Admins can also label anyone's media on the All media tab. Labels always belong to
+  the uploader, so the admin picks from (or creates) the uploader's labels, one
+  uploader at a time; anonymous uploads can't be labelled.
 
 Labels live in the `labels` blob store (one JSON blob per label, keyed by owner),
 and `label-publications` maps a feed or album id back to its label.

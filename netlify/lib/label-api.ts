@@ -41,21 +41,28 @@ import {
 
 const notFound = () => error(404, 'Not found')
 
-/** The owner's view: items whose media is gone are left out. */
-function present(label: StoredLabel, existing: Set<string>): Label {
-  return toClientLabel({ ...label, items: liveItems(label, existing) })
+/** What an admin gets back: a label's publication, without its token. */
+const withoutTokens = (label: Label): Label => {
+  const strip = (p?: Publication) => p && (({ token: _, ...rest }) => rest)(p)
+  return { ...label, feed: strip(label.feed), album: strip(label.album) }
 }
 
-async function presentOne(ownerId: string, label: StoredLabel): Promise<Label> {
-  return present(label, await existingMediaIds(ownerId))
+/** The owner's view: items whose media is gone are left out. Admins get no tokens. */
+function present(label: StoredLabel, existing: Set<string>, asAdmin: boolean): Label {
+  const client = toClientLabel({ ...label, items: liveItems(label, existing) })
+  return asAdmin ? withoutTokens(client) : client
 }
 
-export async function listOwnLabels(ownerId: string): Promise<Response> {
+async function presentOne(ownerId: string, label: StoredLabel, asAdmin = false): Promise<Label> {
+  return present(label, await existingMediaIds(ownerId), asAdmin)
+}
+
+export async function listOwnLabels(ownerId: string, { asAdmin = false } = {}): Promise<Response> {
   const [labels, existing] = await Promise.all([listLabels(labelPrefix(ownerId)), existingMediaIds(ownerId)])
-  return json({ labels: labels.map(({ label }) => present(label, existing)) })
+  return json({ labels: labels.map(({ label }) => present(label, existing, asAdmin)) })
 }
 
-export async function createLabel(ownerId: string, req: Request): Promise<Response> {
+export async function createLabel(ownerId: string, req: Request, { asAdmin = false } = {}): Promise<Response> {
   const body = await readJson<CreateLabelRequest>(req)
   if (body instanceof Response) return body
   const name = cleanText(body.name, 'name', MAX_LABEL_NAME, { required: true })
@@ -78,7 +85,7 @@ export async function createLabel(ownerId: string, req: Request): Promise<Respon
   }
   const label = addItems(empty, await readSnapshots(ownerId, mediaIds), mediaIds)
   if (!(await putNewLabel(ownerId, label))) return error(409, 'Please try again')
-  return json(await presentOne(ownerId, label), 201)
+  return json(await presentOne(ownerId, label, asAdmin), 201)
 }
 
 export async function changeLabel(ownerId: string, id: string, req: Request): Promise<Response> {
@@ -108,7 +115,7 @@ export async function removeLabel(ownerId: string, id: string): Promise<Response
   return (await deleteLabel(ownerId, id)) ? new Response(null, { status: 204 }) : notFound()
 }
 
-export async function changeLabelItems(ownerId: string, id: string, req: Request): Promise<Response> {
+export async function changeLabelItems(ownerId: string, id: string, req: Request, { asAdmin = false } = {}): Promise<Response> {
   const body = await readJson<UpdateLabelItemsRequest>(req)
   if (body instanceof Response) return body
   const add = cleanMediaIds(body.add, MAX_ITEMS_PER_REQUEST)
@@ -126,13 +133,7 @@ export async function changeLabelItems(ownerId: string, id: string, req: Request
   })
   if (!updated) return notFound()
   if (updated instanceof Response) return updated
-  return json(await presentOne(ownerId, updated))
-}
-
-/** What an admin gets back: a label's publication, without its token. */
-const withoutTokens = (label: Label): Label => {
-  const strip = (p?: Publication) => p && (({ token: _, ...rest }) => rest)(p)
-  return { ...label, feed: strip(label.feed), album: strip(label.album) }
+  return json(await presentOne(ownerId, updated, asAdmin))
 }
 
 /**
@@ -182,8 +183,7 @@ export async function putPublication(
   if (!asAdmin && !used) await publicationStore().delete(candidate)
   if (!updated) return notFound()
   if (updated instanceof Response) return updated
-  const label = await presentOne(ownerId, updated)
-  return json(asAdmin ? withoutTokens(label) : label)
+  return json(await presentOne(ownerId, updated, asAdmin))
 }
 
 /** Deletes the label's feed or album for good: its URL stops working and is not reused. */

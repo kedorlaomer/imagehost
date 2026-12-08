@@ -25,27 +25,42 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const send = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
 
-/** Adds or removes any number of items, in as many requests as the server's limit needs. */
-async function changeItems(id: string, { add = [], remove = [] }: UpdateLabelItemsRequest): Promise<Label> {
-  let label: Label | undefined
-  for (let i = 0; i === 0 || i < Math.max(add.length, remove.length); i += MAX_ITEMS_PER_REQUEST) {
-    const request = { add: add.slice(i, i + MAX_ITEMS_PER_REQUEST), remove: remove.slice(i, i + MAX_ITEMS_PER_REQUEST) }
-    label = await api<Label>(`/api/labels/${id}/items`, send('POST', request))
+/**
+ * The label routes for one owner: the signed-in user's own, or (for admins) anyone's,
+ * addressed by owner id. Admin responses carry no access tokens.
+ */
+function labelRoutes(owner?: string) {
+  const base = owner ? `/api/admin/labels/${encodeURIComponent(owner)}` : '/api/labels'
+
+  /** Adds or removes any number of items, in as many requests as the server's limit needs. */
+  async function changeItems(id: string, { add = [], remove = [] }: UpdateLabelItemsRequest): Promise<Label> {
+    let label: Label | undefined
+    for (let i = 0; i === 0 || i < Math.max(add.length, remove.length); i += MAX_ITEMS_PER_REQUEST) {
+      const request = { add: add.slice(i, i + MAX_ITEMS_PER_REQUEST), remove: remove.slice(i, i + MAX_ITEMS_PER_REQUEST) }
+      label = await api<Label>(`${base}/${id}/items`, send('POST', request))
+    }
+    return label!
   }
-  return label!
+
+  return {
+    list: async () => (await api<{ labels: Label[] }>(base)).labels,
+    create: (request: CreateLabelRequest) => api<Label>(base, send('POST', request)),
+    items: changeItems,
+  }
 }
 
 export const labelApi = {
-  list: async () => (await api<{ labels: Label[] }>('/api/labels')).labels,
-  create: (request: CreateLabelRequest) => api<Label>('/api/labels', send('POST', request)),
+  ...labelRoutes(),
   update: (id: string, request: UpdateLabelRequest) => api<Label>(`/api/labels/${id}`, send('PATCH', request)),
   remove: (id: string) => api<void>(`/api/labels/${id}`, send('DELETE')),
-  items: changeItems,
   publish: (id: string, kind: PublicationKind, request: PublicationRequest) =>
     api<Label>(`/api/labels/${id}/publications/${kind}`, send('PUT', request)),
   unpublish: (id: string, kind: PublicationKind) => api<void>(`/api/labels/${id}/publications/${kind}`, send('DELETE')),
   rotateToken: (id: string, kind: PublicationKind) => api<Label>(`/api/labels/${id}/publications/${kind}/rotate-token`, send('POST')),
 }
+
+/** Lists, creates and fills labels of the given owner, or of the signed-in user if none is given. */
+export const labelApiFor = (owner?: string) => (owner ? labelRoutes(owner) : labelApi)
 
 const adminLabelUrl = (label: AdminLabel) => `/api/admin/labels/${encodeURIComponent(label.owner.id)}/${label.id}`
 
@@ -57,20 +72,26 @@ export const adminLabelApi = {
   unpublish: (label: AdminLabel, kind: PublicationKind) => api<void>(`${adminLabelUrl(label)}/publications/${kind}`, send('DELETE')),
 }
 
-/** The signed-in user's labels, kept in step with every change made through `run`. */
-export function useLabels(enabled = true) {
-  const [labels, setLabels] = useState<Label[] | null>(null)
+/**
+ * The labels of `owner` (an admin looking at someone else's media), or of the signed-in
+ * user if none is given, kept in step with every change made through `run`. Switching
+ * owner drops the old owner's labels at once, so they are never shown for the new one.
+ */
+export function useLabels(enabled = true, owner?: string) {
+  const [state, setState] = useState<{ owner?: string; labels: Label[] | null }>({ owner, labels: null })
   const [error, setError] = useState<string>()
+  const labels = state.owner === owner ? state.labels : null
 
   const reload = useCallback(async () => {
     if (!enabled) return
     try {
-      setLabels(await labelApi.list())
+      const labels = await labelApiFor(owner).list()
+      setState({ owner, labels })
       setError(undefined)
     } catch (e) {
       setError((e as Error).message)
     }
-  }, [enabled])
+  }, [enabled, owner])
 
   useEffect(() => {
     reload()
@@ -82,10 +103,11 @@ export function useLabels(enabled = true) {
       try {
         const label = await change()
         setError(undefined)
-        setLabels((list) => {
-          let next = (list ?? []).filter((l) => l.id !== removed)
+        setState((current) => {
+          if (current.owner !== owner) return current
+          let next = (current.labels ?? []).filter((l) => l.id !== removed)
           if (label) next = next.some((l) => l.id === label.id) ? next.map((l) => (l.id === label.id ? label : l)) : [...next, label]
-          return next.sort((a, b) => a.name.localeCompare(b.name))
+          return { owner, labels: next.sort((a, b) => a.name.localeCompare(b.name)) }
         })
         return label ?? undefined
       } catch (e) {
@@ -93,7 +115,7 @@ export function useLabels(enabled = true) {
         return undefined
       }
     },
-    [],
+    [owner],
   )
 
   return { labels, error, setError, reload, run }

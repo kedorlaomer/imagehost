@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { MAX_LABEL_NAME, type Label } from '../shared/labels'
+import { ownerLabel, type MediaOwner } from '../shared/media'
 
 type State = 'all' | 'some' | 'none'
 
@@ -18,12 +19,15 @@ export interface LabelChanges {
 export function LabelPicker({
   labels,
   mediaIds,
+  owner,
   error,
   onApply,
   onClose,
 }: {
   labels: Label[]
   mediaIds: string[]
+  /** Whose labels these are, when an admin labels someone else's media. */
+  owner?: MediaOwner
   error?: string
   onApply: (changes: LabelChanges) => Promise<void>
   onClose: () => void
@@ -75,6 +79,7 @@ export function LabelPicker({
     <div className="dialog-backdrop" onClick={onClose}>
       <form className="dialog label-picker" onSubmit={submit} onClick={(e) => e.stopPropagation()} aria-label="Labels">
         <h2>Labels for {mediaIds.length === 1 ? 'this item' : `${mediaIds.length} items`}</h2>
+        {owner && <p className="muted">Labels of {ownerLabel(owner)}, who uploaded {mediaIds.length === 1 ? 'it' : 'them'}</p>}
         {labels.length > 8 && (
           <input type="search" placeholder="Find a label" value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus />
         )}

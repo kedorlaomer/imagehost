@@ -162,6 +162,32 @@ check((await as({}, 'GET', `/feeds/${feed.id}`)).status === 404, 'deleted feed i
 res = await as(alice, 'PUT', `/api/labels/${label.id}/publications/feed`, {})
 check(res.body.feed.id !== feed.id, 're-creating a deleted feed gives it a new URL')
 
+console.log('admin labels for others')
+let admin = await as(root, 'GET', `/api/admin/labels/${aliceId}`)
+check(admin.status === 200 && admin.body.labels.some((l) => l.id === label.id), "admin lists Alice's labels")
+check(!JSON.stringify(admin.body).includes(albumToken), 'without access tokens')
+admin = await as(root, 'POST', `/api/admin/labels/${aliceId}/${label.id}/items`, { remove: [a1], add: [b1] })
+check(admin.status === 200 && !admin.body.items.some((i) => i.mediaId === a1 || i.mediaId === b1), "admin takes Alice's media off her label; Bob's can't go on it")
+admin = await as(root, 'POST', `/api/admin/labels/${aliceId}/${label.id}/items`, { add: [a1] })
+check(admin.body.items[0]?.mediaId === a1 && !JSON.stringify(admin.body).includes(albumToken), "admin puts it back, and gets no token back")
+admin = await as(root, 'POST', `/api/admin/labels/${aliceId}`, { name: 'Picked by admin', mediaIds: [a1] })
+check(admin.status === 201 && admin.body.items.length === 1, 'admin creates a label for Alice')
+const own = (await as(alice, 'GET', '/api/labels')).body.labels
+check(own.some((l) => l.id === admin.body.id && l.items[0].mediaId === a1), 'Alice sees it as her own')
+check((await as(root, 'POST', `/api/admin/labels/${aliceId}`, { name: 'picked BY admin' })).status === 409, "names stay unique per owner")
+check((await as(root, 'GET', '/api/admin/labels/anonymous')).status === 404, 'anonymous uploads have no labels')
+check((await as(root, 'POST', `/api/admin/labels/${aliceId}/${'0'.repeat(16)}/items`, { add: [a1] })).status === 404, 'unknown label is 404')
+for (const [method, path, body] of [
+  ['GET', `/api/admin/labels/${aliceId}`],
+  ['POST', `/api/admin/labels/${aliceId}`, { name: 'x' }],
+  ['POST', `/api/admin/labels/${aliceId}/${label.id}/items`, { add: [a1] }],
+]) {
+  const asUser = await as(alice, method, path, body)
+  const asNobody = await as({}, method, path, body)
+  check(asUser.status === 403 && asNobody.status === 401, `${method} ${path.replace(aliceId, ':owner').replace(label.id, ':id')}: user 403, nobody 401`)
+}
+await as(alice, 'DELETE', `/api/labels/${admin.body.id}`)
+
 console.log('delete label')
 check((await as(alice, 'DELETE', `/api/labels/${label.id}`)).status === 204, 'delete the label')
 check((await as(alice, 'GET', '/api/labels')).body.labels.length === 0, 'it is gone')
