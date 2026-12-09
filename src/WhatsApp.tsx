@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  isImportable,
   jidLabel,
   whatsAppItemUrl,
   type WhatsAppChat,
@@ -8,11 +9,17 @@ import {
   type WhatsAppPage,
   type WhatsAppStatus,
 } from '../shared/whatsapp'
+import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { labelApi, useLabels } from './labelApi'
 
 /** How often the tab asks for the link status; each ask also keeps the sync connected. */
 const POLL_MS = 4000
 /** While a sync is running, the media list is reloaded this often. */
 const RELOAD_MS = 15_000
+/** Imports copy whole files between stores, so only a few run at once. */
+const PARALLEL_IMPORTS = 3
+/** Stands in for the gallery id of an item not yet in My media while its labels are picked. */
+const PLACEHOLDER = 'whatsapp:'
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'same-origin', ...init })
@@ -228,6 +235,15 @@ function Media({ running }: { running: boolean }) {
   const [total, setTotal] = useState(0)
   const [error, setError] = useState<string>()
   const [selected, setSelected] = useState<WhatsAppItem | null>(null)
+  const [selecting, setSelecting] = useState(false)
+  const [checked, setChecked] = useState<Set<string>>(new Set())
+  /** What a running import is up to, e.g. “Adding 3 of 10…”. */
+  const [progress, setProgress] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+  const [importError, setImportError] = useState<string>()
+  /** Items whose labels are being edited. */
+  const [labelling, setLabelling] = useState<WhatsAppItem[] | null>(null)
+  const { labels, error: labelError, setError: setLabelError, run } = useLabels()
   const query = `view=${view}${chat && view === 'chats' ? `&chat=${encodeURIComponent(chat)}` : ''}${kind ? `&kind=${kind}` : ''}`
   const loaded = useRef(0)
 
@@ -251,6 +267,7 @@ function Media({ running }: { running: boolean }) {
 
   useEffect(() => {
     setItems(null)
+    setChecked(new Set())
     load()
   }, [load])
 
@@ -266,37 +283,161 @@ function Media({ running }: { running: boolean }) {
     setSelected(item)
   }
 
+  const checkedItems = items?.filter((item) => checked.has(item.id)) ?? []
+  const toImport = checkedItems.filter((item) => !item.importedAs)
+
+  function toggle(id: string) {
+    setChecked((set) => {
+      const next = new Set(set)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  }
+
+  function stopSelecting() {
+    setSelecting(false)
+    setChecked(new Set())
+  }
+
+  /**
+   * Copies the items that aren't in My media yet, a few at a time. Returns the gallery id
+   * of every item that is there now, and how many could not be copied (reported in
+   * `importError`).
+   */
+  async function importItems(targets: WhatsAppItem[]): Promise<{ mediaIds: Map<string, string>; failed: number }> {
+    const mediaIds = new Map(targets.flatMap((item) => (item.importedAs ? [[item.id, item.importedAs] as const] : [])))
+    const queue = targets.filter((item) => !item.importedAs)
+    const total = queue.length
+    const errors: string[] = []
+    let done = 0
+    setImportError(undefined)
+    setNotice(undefined)
+    const worker = async () => {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        const { id } = item
+        try {
+          const record = await post<{ id: string }>(whatsAppItemUrl(item, 'import'))
+          mediaIds.set(id, record.id)
+          setItems((list) => list?.map((i) => (i.id === id ? { ...i, importedAs: record.id } : i)) ?? null)
+          setSelected((s) => (s?.id === id ? { ...s, importedAs: record.id } : s))
+        } catch (e) {
+          errors.push((e as Error).message)
+        }
+        setProgress(`Adding ${++done} of ${total}…`)
+      }
+    }
+    if (total > 0) {
+      setProgress(`Adding 0 of ${total}…`)
+      await Promise.all(Array.from({ length: PARALLEL_IMPORTS }, worker))
+      setProgress(undefined)
+    }
+    if (errors.length > 0) {
+      const what = errors.length === 1 ? '1 item' : `${errors.length} items`
+      setImportError(`Could not add ${what} to My media: ${[...new Set(errors)].join('; ')}`)
+    }
+    return { mediaIds, failed: errors.length }
+  }
+
+  async function addToMyMedia() {
+    const { mediaIds, failed } = await importItems(checkedItems)
+    const added = toImport.length - failed
+    if (added > 0) setNotice(`Added ${added === 1 ? '1 item' : `${added} items`} to My media.`)
+    // What failed stays selected, ready for another try.
+    if (failed === 0) stopSelecting()
+    else setChecked(new Set(checkedItems.filter((item) => !mediaIds.has(item.id)).map((item) => item.id)))
+  }
+
+  // Labels belong to gallery media, so the picker works on the items' copies in My media.
+  // An item not copied yet stands in under a placeholder id that no label carries, and is
+  // copied when labels are applied.
+  const labellingIds = useMemo(() => labelling?.map((item) => item.importedAs ?? `${PLACEHOLDER}${item.id}`) ?? [], [labelling])
+  const labelsOf = useMemo(() => {
+    const byMedia = new Map<string, string[]>()
+    for (const label of labels ?? []) {
+      for (const { mediaId } of label.items) byMedia.set(mediaId, [...(byMedia.get(mediaId) ?? []), label.name])
+    }
+    return byMedia
+  }, [labels])
+
+  async function applyLabels(targets: WhatsAppItem[], { add, remove, create }: LabelChanges) {
+    setLabelError(undefined)
+    // Taking labels off needs no copies; anything else labels every target.
+    let mediaIds = new Map<string, string>()
+    if (create || [...add.values()].some((ids) => ids.length > 0)) {
+      const result = await importItems(targets)
+      // Labels are applied all or nothing, so the dialog stays open for another try.
+      if (result.failed > 0) return
+      mediaIds = result.mediaIds
+    }
+    const real = (ids: string[]) => ids.map((id) => (id.startsWith(PLACEHOLDER) ? mediaIds.get(id.slice(PLACEHOLDER.length))! : id))
+    for (const id of new Set([...add.keys(), ...remove.keys()])) {
+      const result = await run(() => labelApi.items(id, { add: real(add.get(id) ?? []), remove: remove.get(id) }))
+      if (!result) return
+    }
+    if (create && !(await run(() => labelApi.create({ name: create, mediaIds: targets.map((item) => mediaIds.get(item.id)!) })))) return
+    setLabelling(null)
+    if (selecting) stopSelecting()
+  }
+
   return (
     <>
       <div className="toolbar">
-        <nav className="tabs" aria-label="WhatsApp view">
-          <button className={view === 'chats' ? 'active' : undefined} onClick={() => setView('chats')}>
-            Chats
-          </button>
-          <button className={view === 'statuses' ? 'active' : undefined} onClick={() => setView('statuses')}>
-            Statuses
-          </button>
-        </nav>
-        {view === 'chats' && (
-          <select value={chat} onChange={(e) => setChat(e.target.value)} aria-label="Filter by chat">
-            <option value="">All chats</option>
-            {chats.map((c) => (
-              <option key={c.jid} value={c.jid}>
-                {c.name || jidLabel(c.jid, {})} ({c.count})
-              </option>
-            ))}
-          </select>
+        {selecting ? (
+          <>
+            <button disabled={!!progress || toImport.length === 0} onClick={addToMyMedia}>
+              {progress ?? `Add ${toImport.length || ''} to My media`}
+            </button>
+            <button className="secondary" disabled={!!progress || checked.size === 0 || !labels} onClick={() => setLabelling(checkedItems)}>
+              Label…
+            </button>
+            <button className="link" disabled={!!progress} onClick={stopSelecting}>
+              Cancel
+            </button>
+            <span className="muted">
+              {checked.size} selected
+              {checked.size > toImport.length && ` · ${checked.size - toImport.length} already in My media`}
+            </span>
+          </>
+        ) : (
+          <>
+            <nav className="tabs" aria-label="WhatsApp view">
+              <button className={view === 'chats' ? 'active' : undefined} onClick={() => setView('chats')}>
+                Chats
+              </button>
+              <button className={view === 'statuses' ? 'active' : undefined} onClick={() => setView('statuses')}>
+                Statuses
+              </button>
+            </nav>
+            {view === 'chats' && (
+              <select value={chat} onChange={(e) => setChat(e.target.value)} aria-label="Filter by chat">
+                <option value="">All chats</option>
+                {chats.map((c) => (
+                  <option key={c.jid} value={c.jid}>
+                    {c.name || jidLabel(c.jid, {})} ({c.count})
+                  </option>
+                ))}
+              </select>
+            )}
+            <select value={kind} onChange={(e) => setKind(e.target.value as '' | WhatsAppKind)} aria-label="Filter by kind">
+              <option value="">Photos, videos and audio</option>
+              <option value="image">Photos</option>
+              <option value="video">Videos</option>
+              <option value="audio">Audio</option>
+            </select>
+            {items && <span className="muted">{total} item{total === 1 ? '' : 's'}</span>}
+            {items?.some(isImportable) && (
+              <button className="secondary" onClick={() => setSelecting(true)}>
+                Select
+              </button>
+            )}
+          </>
         )}
-        <select value={kind} onChange={(e) => setKind(e.target.value as '' | WhatsAppKind)} aria-label="Filter by kind">
-          <option value="">Photos, videos and audio</option>
-          <option value="image">Photos</option>
-          <option value="video">Videos</option>
-          <option value="audio">Audio</option>
-        </select>
-        {items && <span className="muted">{total} item{total === 1 ? '' : 's'}</span>}
       </div>
 
       {error && <p className="error">{error}</p>}
+      {notice && <p className="notice">{notice}</p>}
+      {importError && !labelling && <p className="error">{importError}</p>}
+      {labelError && !labelling && <p className="error">{labelError}</p>}
       {items === null && !error && <p className="muted">Loading…</p>}
       {items?.length === 0 && (
         <p className="empty muted">
@@ -311,7 +452,13 @@ function Media({ running }: { running: boolean }) {
       <ul className="grid">
         {items?.map((item) => (
           <li key={item.id}>
-            <Tile item={item} names={names} onOpen={() => setSelected(item)} />
+            <Tile
+              item={item}
+              names={names}
+              selecting={selecting}
+              checked={checked.has(item.id)}
+              onOpen={() => (selecting ? isImportable(item) && toggle(item.id) : setSelected(item))}
+            />
           </li>
         ))}
       </ul>
@@ -323,7 +470,30 @@ function Media({ running }: { running: boolean }) {
         </p>
       )}
 
-      {selected && <Viewer item={selected} names={names} onClose={() => setSelected(null)} onChange={update} />}
+      {selected && (
+        <Viewer
+          item={selected}
+          names={names}
+          onClose={() => setSelected(null)}
+          onChange={update}
+          labelNames={selected.importedAs ? labelsOf.get(selected.importedAs) : undefined}
+          onLabel={labels ? () => setLabelling([selected]) : undefined}
+        />
+      )}
+
+      {labelling && labels && (
+        <LabelPicker
+          labels={labels}
+          mediaIds={labellingIds}
+          error={importError ?? labelError}
+          onApply={(changes) => applyLabels(labelling, changes)}
+          onClose={() => {
+            setLabelling(null)
+            setLabelError(undefined)
+            setImportError(undefined)
+          }}
+        />
+      )}
     </>
   )
 }
@@ -335,11 +505,38 @@ const STATE_LABELS: Partial<Record<WhatsAppItem['state'], string>> = {
   failed: 'Failed',
 }
 
-function Tile({ item, names, onOpen }: { item: WhatsAppItem; names: Record<string, string>; onOpen: () => void }) {
+function Tile({
+  item,
+  names,
+  selecting,
+  checked,
+  onOpen,
+}: {
+  item: WhatsAppItem
+  names: Record<string, string>
+  selecting: boolean
+  checked: boolean
+  onOpen: () => void
+}) {
   const from = item.fromMe ? 'You' : jidLabel(item.sender ?? item.chat, names)
   const where = item.isStatus || item.chat === item.sender ? '' : ` · ${jidLabel(item.chat, names)}`
+  // Only what can go into My media can be selected: downloaded photos and videos.
+  const selectable = isImportable(item)
+  const classes = ['tile', item.state !== 'ready' && 'unready', checked && 'checked', selecting && !selectable && 'unselectable']
   return (
-    <button className={`tile${item.state === 'ready' ? '' : ' unready'}`} onClick={onOpen} title={`${from}${where} · ${new Date(item.sentAt).toLocaleString()}`}>
+    <button
+      className={classes.filter(Boolean).join(' ')}
+      onClick={onOpen}
+      title={`${from}${where} · ${new Date(item.sentAt).toLocaleString()}${selecting && !selectable ? ' · can’t be added to My media' : ''}`}
+      aria-pressed={selecting && selectable ? checked : undefined}
+      aria-disabled={selecting && !selectable ? true : undefined}
+    >
+      {selecting && selectable && (
+        <span className="check" aria-hidden>
+          {checked ? '✓' : ''}
+        </span>
+      )}
+      {item.importedAs && <span className="badge imported" title="In My media">✓ My media</span>}
       {item.hasThumbnail ? (
         <img src={whatsAppItemUrl(item, 'thumbnail')} alt="" loading="lazy" />
       ) : (
@@ -368,16 +565,22 @@ function Viewer({
   names,
   onClose,
   onChange,
+  labelNames,
+  onLabel,
 }: {
   item: WhatsAppItem
   names: Record<string, string>
   onClose: () => void
   onChange: (item: WhatsAppItem) => void
+  /** Labels of the item's copy in My media. */
+  labelNames?: string[]
+  /** Opens the label picker; absent until the labels have loaded. */
+  onLabel?: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const content = whatsAppItemUrl(item, 'content')
-  const importable = item.state === 'ready' && item.kind !== 'audio'
+  const importable = isImportable(item)
 
   async function retry() {
     setBusy(true)
@@ -461,6 +664,18 @@ function Viewer({
                 Add to My media
               </button>
             ))}
+          {importable && (
+            <span className="chips">
+              {labelNames?.map((name) => (
+                <span key={name} className="chip">
+                  {name}
+                </span>
+              ))}
+              <button className="link" disabled={busy || !onLabel} onClick={onLabel}>
+                {labelNames?.length ? 'Edit labels' : 'Add label'}
+              </button>
+            </span>
+          )}
           {message && <span className="notice">{message}</span>}
         </figcaption>
       </figure>

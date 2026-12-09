@@ -11,13 +11,14 @@ import type { WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
 //   whatsapp-index    `${user}/items/${YYYY-MM}`        WhatsAppItem[] sent that month (UTC)
 //                     `${user}/chats`                   WhatsAppChat[]
 //                     `${user}/names`                   Record<jid, display name>
-//                     `${user}/imports`                 Record<item id, gallery media id>
+//                     `${user}/imports/${item}/${media}` empty; the item was copied to gallery media `media`
 //   whatsapp-messages `${user}/${item}`                 StoredMessage, what's needed to download
 //   whatsapp-data     `${user}/${item}/chunk/N`, `${user}/${item}/thumbnail`
 //
 // Only the sync run holding the lease writes the index, messages and data, so those
 // need no conditional writes; the browser-facing functions only read them. The few
-// things the browser changes (link, unlink, retry, imports) are conditional writes.
+// things the browser changes (link, unlink, retry) are conditional writes. Each import
+// has a key of its own, so imports running side by side never write the same blob.
 export const stateStore = () => getStore({ name: 'whatsapp-state', consistency: 'strong' })
 export const authStore = () => getStore({ name: 'whatsapp-auth', consistency: 'strong' })
 export const indexStore = () => getStore({ name: 'whatsapp-index', consistency: 'strong' })
@@ -154,11 +155,27 @@ export async function readIndex(userId: string): Promise<WhatsAppItem[]> {
   return shards.flat().sort((a, b) => b.sentAt.localeCompare(a.sentAt))
 }
 
-export async function readIndexed<T>(userId: string, name: 'chats' | 'names' | 'imports', fallback: T): Promise<T> {
+export async function readIndexed<T>(userId: string, name: 'chats' | 'names', fallback: T): Promise<T> {
   return ((await indexStore().get(`${userId}/${name}`, { type: 'json' })) as T | null) ?? fallback
 }
 
 export type Chats = WhatsAppChat[]
+
+const importsPrefix = (userId: string, item = '') => `${userId}/imports/${item && `${item}/`}`
+export const importKey = (userId: string, item: string, mediaId: string) => `${importsPrefix(userId, item)}${mediaId}`
+
+/** The gallery copies made of the user's items, or of one item, as [item id, media id] pairs. */
+export async function readImports(userId: string, item?: string): Promise<[string, string][]> {
+  const prefix = importsPrefix(userId, item)
+  const pairs: [string, string][] = []
+  for await (const page of indexStore().list({ prefix, paginate: true })) {
+    for (const { key } of page.blobs) {
+      const [itemId, mediaId] = key.slice(importsPrefix(userId).length).split('/')
+      if (itemId && mediaId) pairs.push([itemId, mediaId])
+    }
+  }
+  return pairs
+}
 
 /**
  * Deletes everything stored for a user's link: session, index, messages and media.

@@ -57,8 +57,10 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   rewrites the sample tables and reads only the needed byte ranges from WhatsApp's CDN).
   Anything else over 200 MB is skipped.
 - **Statuses** older than 24 hours are hidden but kept. The user's own statuses are left out.
-- **Import.** A WhatsApp image or video can be copied into My media, where it can be
-  labelled and published. The copy is independent of WhatsApp.
+- **Import.** WhatsApp images and videos can be copied into My media, one at a time
+  from the viewer or many at once with Select, where they can be labelled and
+  published. The copy is independent of WhatsApp. Labelling WhatsApp items from the
+  tab copies them into My media first, since labels hold gallery media.
 - **Unlink** logs the device out and deletes the session and all WhatsApp media;
   imported copies stay. If the device is removed on the phone instead, the media stays
   until the user deletes it or links again.

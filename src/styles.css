@@ -784,6 +784,11 @@ textarea {
   margin: 0;
 }
 
+.whatsapp .toolbar {
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+}
+
 .whatsapp .toolbar .tabs {
   display: flex;
   gap: 0.25rem;
@@ -841,4 +846,20 @@ textarea {
   to {
     transform: rotate(360deg);
   }
+}
+
+.tile.unselectable {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tile .badge.imported {
+  bottom: auto;
+  right: auto;
+  top: 6px;
+  left: 6px;
+}
+
+.tile .check ~ .badge.imported {
+  left: 34px;
 }

@@ -1,7 +1,8 @@
 import type { Config } from '@netlify/functions'
 import { STATUS_LIFETIME_MS, type WhatsAppItem, type WhatsAppPage } from '../../shared/whatsapp'
 import { error, json, requireUser } from '../lib/http'
-import { readIndex, readIndexed, type Chats } from '../lib/whatsapp/store'
+import { existingMediaIds } from '../lib/labels'
+import { readImports, readIndex, readIndexed, type Chats } from '../lib/whatsapp/store'
 
 const PAGE_SIZE = 120
 
@@ -20,11 +21,14 @@ export default async (req: Request) => {
   const kind = params.get('kind')
   const offset = Math.max(0, Number(params.get('offset')) || 0)
 
-  const [all, names, imports] = await Promise.all([
+  const [all, names, copies, existing] = await Promise.all([
     readIndex(user.id),
     readIndexed<Record<string, string>>(user.id, 'names', {}),
-    readIndexed<Record<string, string>>(user.id, 'imports', {}),
+    readImports(user.id),
+    existingMediaIds(user.id),
   ])
+  // A copy the user has since deleted from My media no longer counts.
+  const imports = Object.fromEntries(copies.filter(([, mediaId]) => existing.has(mediaId)))
   const statusCutoff = new Date(Date.now() - STATUS_LIFETIME_MS).toISOString()
   const matches = (item: WhatsAppItem) =>
     (view === 'statuses' ? item.isStatus && item.sentAt > statusCutoff : !item.isStatus) &&

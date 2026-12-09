@@ -3,7 +3,7 @@ import { CHUNK_SIZE, IMAGE_TYPES, MAX_IMAGE_BYTES, VIDEO_TYPES, chunkCountFor, k
 import { checkOrigin, error, json, requireUser } from '../lib/http'
 import { chunkKey, dataStore, getRecord, newMediaId, putRecord, thumbnailKey } from '../lib/storage'
 import { findItem } from '../lib/whatsapp/items'
-import { indexStore, isItemId, waChunkKey, waDataStore, waThumbnailKey } from '../lib/whatsapp/store'
+import { importKey, indexStore, isItemId, readImports, waChunkKey, waDataStore, waThumbnailKey } from '../lib/whatsapp/store'
 
 // Copies a WhatsApp image or video into the user's gallery, where it can be labelled and
 // published like an upload. The copy is independent: unlinking WhatsApp keeps it.
@@ -17,11 +17,9 @@ export default async (req: Request, context: Context) => {
   const item = await findItem(user.id, id, req)
   if (!item || item.state !== 'ready') return error(404, 'Not found')
 
-  const importsKey = `${user.id}/imports`
-  const imports = await indexStore().getWithMetadata(importsKey, { type: 'json' })
-  const existing = (imports?.data as Record<string, string> | undefined)?.[id]
-  if (existing) {
-    const record = await getRecord(user.id, existing)
+  // A copy still in My media is returned rather than made again.
+  for (const [, mediaId] of await readImports(user.id, id)) {
+    const record = await getRecord(user.id, mediaId)
     if (record) return json(record)
   }
 
@@ -64,11 +62,9 @@ export default async (req: Request, context: Context) => {
   }
   await putRecord(user.id, record)
 
-  // Remembered so the tab can show what's already imported. Best effort: losing a race
-  // here only means the item could be imported twice.
-  const next = { ...((imports?.data as Record<string, string> | undefined) ?? {}), [id]: mediaId }
-  if (imports?.etag) await indexStore().setJSON(importsKey, next, { onlyIfMatch: imports.etag })
-  else await indexStore().setJSON(importsKey, next, { onlyIfNew: true })
+  // Remembered so the tab can show what's already imported. Two imports of the same
+  // item racing each other can both make a copy; both are remembered.
+  await indexStore().set(importKey(user.id, id, mediaId), '')
   return json(record, 201)
 }
 
