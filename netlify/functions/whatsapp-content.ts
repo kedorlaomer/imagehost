@@ -9,7 +9,8 @@ import { isItemId, waChunkKey, waDataStore, waThumbnailKey } from '../lib/whatsa
 export default async (req: Request, context: Context) => {
   const user = await requireUser()
   if (user instanceof Response) return user
-  const { id, part } = context.params
+  const { id } = context.params
+  const part = new URL(req.url).pathname.split('/').pop()
   if (!isItemId(id)) return error(404, 'Not found')
   const item = await findItem(user.id, id, req)
   if (!item) return error(404, 'Not found')
@@ -28,6 +29,9 @@ function fileName(id: string, type: string): string {
   return `whatsapp-${id.slice(0, 12)}.${extension}`
 }
 
+// The two paths are listed rather than matched as `:id/:part`: a catch-all here takes the
+// POSTs meant for the import and retry functions on Netlify, which then answer 404. No
+// `method`, because it can't list HEAD; serveFile turns away anything else.
 export const config: Config = {
-  path: '/api/whatsapp/media/:id/:part',
+  path: ['/api/whatsapp/media/:id/content', '/api/whatsapp/media/:id/thumbnail'],
 }
