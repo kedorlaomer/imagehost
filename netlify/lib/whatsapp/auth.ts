@@ -8,6 +8,12 @@ import { authStore, deletePrefix, seal, unseal } from './store'
 const SHARDS = 16
 const FLUSH_MS = 2000
 
+// Baileys keeps the secret of every message it sees, a full history sync included
+// (hundreds of thousands), to decrypt later reactions, poll votes and edits of those
+// messages. Nothing here reads those, and holding and re-sealing them took a run close
+// to its memory limit, so they are not kept.
+const UNKEPT: ReadonlySet<string> = new Set(['message-secret'])
+
 type Shard = Record<string, unknown>
 type KeyType = keyof SignalDataTypeMap
 
@@ -79,6 +85,7 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
     keys: {
       async get(type, ids) {
         const result: { [id: string]: SignalDataTypeMap[typeof type] } = {}
+        if (UNKEPT.has(type)) return result
         for (const id of ids) {
           let value = (await load(type, shardOf(id)))[id]
           if (value === undefined || value === null) continue
@@ -89,6 +96,7 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
       },
       async set(data) {
         for (const type of Object.keys(data) as KeyType[]) {
+          if (UNKEPT.has(type)) continue
           for (const [id, value] of Object.entries(data[type] ?? {})) {
             const shard = shardOf(id)
             const records = await load(type, shard)
@@ -105,11 +113,13 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
         await deletePrefix(authStore(), keysPrefix(userId))
       },
       async *list(type) {
+        if (UNKEPT.has(type)) return
         for (let shard = 0; shard < SHARDS; shard++) {
           for (const entry of Object.entries(await load(type, shard))) yield entry as [string, SignalDataTypeMap[typeof type]]
         }
       },
       async *listIds(type) {
+        if (UNKEPT.has(type)) return
         for (let shard = 0; shard < SHARDS; shard++) yield* Object.keys(await load(type, shard))
       },
     },

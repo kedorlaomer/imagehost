@@ -198,10 +198,14 @@ function LinkBar({ status, onChange }: { status: WhatsAppStatus; onChange: () =>
   const who = status.me ? `${status.me.name ?? ''} ${jidLabel(status.me.id.replace(/:\d+@/, '@'), {})}`.trim() : 'WhatsApp'
 
   let activity: string
+  let syncing = false
   if (status.phase === 'logged-out') activity = 'This device was removed on the phone. The media below stays until you delete it.'
   else if (status.running) {
-    const parts = ['Syncing']
-    if (status.historyProgress !== undefined && status.historyProgress < 100) parts.push(`history ${status.historyProgress}%`)
+    const history = status.historyProgress !== undefined && status.historyProgress < 100
+    // Connected with nothing arriving and nothing to download: just keeping watch.
+    syncing = history || status.pending > 0
+    const parts = [syncing ? 'Syncing' : 'Connected']
+    if (history) parts.push(`history ${status.historyProgress}%`)
     if (status.pending) parts.push(`${status.pending} file${status.pending === 1 ? '' : 's'} to download`)
     activity = parts.join(' · ')
   } else {
@@ -213,7 +217,7 @@ function LinkBar({ status, onChange }: { status: WhatsAppStatus; onChange: () =>
     <div className="whatsapp-bar">
       <span>
         <strong>{who}</strong> <span className="muted">· {activity}</span>
-        {status.running && <span className="spinner" aria-hidden />}
+        {syncing && <span className="spinner" aria-hidden />}
       </span>
       <button className="link danger" disabled={busy} onClick={unlink}>
         {status.phase === 'logged-out' ? 'Delete everything' : 'Unlink'}

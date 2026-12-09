@@ -327,7 +327,7 @@ export async function run(options: RunOptions): Promise<void> {
       for (const c of chats as Chat[]) index.setName(c.id, c.name ?? undefined)
       void addMessages(messages)
       if (typeof progress === 'number') {
-        void ifHolding(userId, runId, (s) => ({ ...s, historyProgress: progress })).catch(() => {})
+        void ifHolding(userId, runId, (s) => ({ ...s, historyProgress: progress, historyAt: new Date().toISOString() })).catch(() => {})
       }
     })
     ev.on('contacts.upsert', (contacts) => contacts.forEach((c) => index.setName(c.id, nameOf(c))))
@@ -356,7 +356,11 @@ export async function run(options: RunOptions): Promise<void> {
   // Messages arrive in bursts of thousands during a history sync. Each media message
   // becomes an index entry plus a StoredMessage blob with what's needed to download it.
   let adding = Promise.resolve()
-  const addMessages = (messages: WAMessage[]) => {
+  const addMessages = (all: WAMessage[]) => {
+    // Only media messages are kept until their turn comes, so a backlog of history holds
+    // a fraction of each batch rather than all of it.
+    const messages = all.filter((message) => mediaOf(message.message))
+    if (messages.length === 0) return adding
     adding = adding.then(() =>
       eachLimited(messages, (message) => addMessage(message).catch((e) => log(userId, 'could not index a message', e))),
     )
@@ -526,8 +530,11 @@ export async function run(options: RunOptions): Promise<void> {
       if (now - lastRenew > LEASE_RENEW_MS) {
         lastRenew = now
         // A run that runs out of memory is killed without a word; this leaves a trace.
-        const rss = process.memoryUsage().rss
-        if (rss > HIGH_MEMORY_BYTES) log(userId, `memory high: ${Math.round(rss / 1024 / 1024)} MB`)
+        const memory = process.memoryUsage()
+        if (memory.rss > HIGH_MEMORY_BYTES) {
+          const mb = (bytes: number) => Math.round(bytes / 1024 / 1024)
+          log(userId, `memory high: ${mb(memory.rss)} MB (heap ${mb(memory.heapUsed)}, buffers ${mb(memory.arrayBuffers)}, external ${mb(memory.external)})`)
+        }
         let state: LinkState | undefined
         const holding = await ifHolding(userId, runId, (s) => {
           state = s

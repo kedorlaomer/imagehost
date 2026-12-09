@@ -35,6 +35,8 @@ export interface LinkState {
   linkedAt?: string
   lastSyncAt?: string
   historyProgress?: number
+  /** When the phone last sent a history batch. */
+  historyAt?: string
   pending?: number
   error?: string
   /** Random id of the run that holds the connection. */
