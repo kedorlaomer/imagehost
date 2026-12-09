@@ -35,6 +35,46 @@ Labels tab:
 Labels live in the `labels` blob store (one JSON blob per label, keyed by owner),
 and `label-publications` maps a feed or album id back to its label.
 
+## WhatsApp
+
+The WhatsApp tab links the user's WhatsApp account as a linked device (like WhatsApp
+Web, via [Baileys](https://github.com/WhiskeySockets/Baileys)) and shows the photos,
+videos and audio of their chats, sent and received, plus their contacts' statuses
+from the last 24 hours. Pairing is by QR code or by pairing code.
+
+- **Sync runs.** Netlify has no long-running servers, so a background function
+  (`whatsapp-run`, up to 15 minutes) holds the connection. One starts when the tab is
+  opened and keeps going while it stays open, while history keeps arriving and while
+  there is media to download. A daily scheduled function (`whatsapp-daily`) connects
+  every linked account once, because WhatsApp removes linked devices that stay offline
+  for about two weeks. Nothing is received between runs; WhatsApp delivers it at the next.
+  A lease in the user's state makes sure only one run per user is connected.
+- **History.** The full history is requested. Media no longer on WhatsApp's servers
+  is asked from the phone again (which needs the phone online); if that fails too, the
+  item shows as unavailable, with a "Try again" button.
+- **Size limit.** Files are stored up to 200 MB. Larger MP4/QuickTime videos are cut
+  at the last keyframe that fits, without re-encoding (`netlify/lib/whatsapp/mp4cut.ts`
+  rewrites the sample tables and reads only the needed byte ranges from WhatsApp's CDN).
+  Anything else over 200 MB is skipped.
+- **Statuses** older than 24 hours are hidden but kept. The user's own statuses are left out.
+- **Import.** A WhatsApp image or video can be copied into My media, where it can be
+  labelled and published. The copy is independent of WhatsApp.
+- **Unlink** logs the device out and deletes the session and all WhatsApp media;
+  imported copies stay. If the device is removed on the phone instead, the media stays
+  until the user deletes it or links again.
+- **Privacy.** Everything is stored per user; admins see none of it. The session keys
+  (which grant full access to the WhatsApp account) are encrypted with AES-256-GCM
+  using `WHATSAPP_SESSION_KEY`, 64 hex digits, set as an environment variable on the
+  site (`openssl rand -hex 32`). Changing it logs every account out.
+
+Stores: `whatsapp-state` (link state per user), `whatsapp-auth` (encrypted session),
+`whatsapp-index` (item index per user and month, chat list, names, imports),
+`whatsapp-messages` (what's needed to download each item) and `whatsapp-data` (files
+and thumbnails, in the same 4 MiB chunks as uploads).
+
+This uses an unofficial WhatsApp client. WhatsApp's terms don't allow that, and an
+account could in principle be restricted for it.
+
 ## How uploads work
 
 Function request bodies are capped at 6 MB, so the browser splits each file into 4 MiB
@@ -70,4 +110,5 @@ npm run build
 ```
 
 Deploy with `netlify deploy --prod`. Identity has to be enabled on the site; to make
-someone an admin, give them the role `admin` in the Netlify UI.
+someone an admin, give them the role `admin` in the Netlify UI. The WhatsApp tab needs
+`WHATSAPP_SESSION_KEY` (see above); locally, put it in `.env`.

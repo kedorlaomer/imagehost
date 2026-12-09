@@ -25,3 +25,8 @@
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
+
+# Baileys loads its WebAssembly core from files next to its code, which a bundler
+# would leave behind, so these modules are shipped as they are.
+[functions]
+  external_node_modules = ["baileys", "baileys-core", "protococktail", "jimp"]

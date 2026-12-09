@@ -1,0 +1,647 @@
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  fetchLatestWaWebVersion,
+
+  isJidStatusBroadcast,
+  isLidUser,
+  proto,
+  toNumber,
+  type Chat,
+  type Contact,
+  type WAMessage,
+  type WASocket,
+} from 'baileys'
+import { randomBytes } from 'node:crypto'
+import QRCode from 'qrcode'
+import { STATUS_LIFETIME_MS, type WhatsAppChat, type WhatsAppItem } from '../../../shared/whatsapp'
+import { blobAuthState } from './auth'
+import { decodeMessage, downloadMedia, encodeMessage, mediaOf, MediaGoneError, readStored, storeThumbnail } from './media'
+import {
+  deleteEverything,
+  eachLimited,
+  getState,
+  stateStore,
+  indexStore,
+  itemIdFor,
+  messageKey,
+  messageStore,
+  monthOf,
+  readIndexed,
+  shardKey,
+  updateState,
+  waDataPrefix,
+  waDataStore,
+  deletePrefix,
+  deleteSession,
+  type LinkState,
+  type StoredMessage,
+} from './store'
+
+// One background function run holds a user's WhatsApp connection for up to ~14 minutes.
+// While it holds the lease it is the only writer of the user's index, messages and
+// media. It stays connected while the tab is open (the browser polls, which renews
+// `watchedAt`), while history is still arriving, and while there is media to download;
+// otherwise it disconnects so WhatsApp sends notifications to the phone again.
+
+/** Background functions are killed at 15 minutes; leave time to flush and let go. */
+const RUN_BUDGET_MS = 13.5 * 60 * 1000
+/** A run renews its lease this often; a lease not renewed for LEASE_MS has expired. */
+const LEASE_RENEW_MS = 20_000
+export const LEASE_MS = 60_000
+/** Stay connected this long after the browser last looked. */
+const WATCH_GRACE_MS = 90_000
+/**
+ * Stay connected this long after the last message or history chunk. WhatsApp sends no
+ * reliable "history complete" signal; whatever is still to come arrives next time.
+ */
+const QUIET_MS = 2 * 60 * 1000
+/** Pairing: give up after this long without a scan. */
+const PAIRING_TIMEOUT_MS = 5 * 60 * 1000
+/** Index writes are batched this long. */
+const INDEX_FLUSH_MS = 3000
+const MAX_ATTEMPTS = 3
+const PARALLEL_DOWNLOADS = 3
+
+/** Baileys' errors are Boom errors, which carry an HTTP-like status code. */
+type StatusError = Error & { output?: { statusCode?: number } }
+
+const log = (userId: string, message: string, extra?: unknown) =>
+  console.log(`whatsapp ${userId.slice(0, 8)}: ${message}`, extra ?? '')
+
+/** A tiny pino-compatible logger that only lets warnings and errors through. */
+function quietLogger(userId: string) {
+  const logger = {
+    level: 'warn',
+    child: () => logger,
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: (obj: unknown, msg?: string) => log(userId, `baileys warn: ${msg ?? ''}`, obj),
+    error: (obj: unknown, msg?: string) => log(userId, `baileys error: ${msg ?? ''}`, obj),
+  }
+  return logger
+}
+
+/** Display name of a JID from what Baileys told us about it. */
+function nameOf(contact: Partial<Contact>): string | undefined {
+  return contact.name || contact.verifiedName || contact.notify || undefined
+}
+
+class Index {
+  private shards = new Map<string, Map<string, WhatsAppItem>>()
+  private dirty = new Set<string>()
+  names: Record<string, string> = {}
+  private namesDirty = false
+  /** Item ids whose media still needs downloading, oldest-known first. */
+  readonly queue: string[] = []
+  private queued = new Set<string>()
+
+  constructor(private readonly userId: string) {}
+
+  async load(): Promise<void> {
+    const store = indexStore()
+    const { blobs } = await store.list({ prefix: `${this.userId}/items/` })
+    await Promise.all(
+      blobs.map(async (b) => {
+        const items = ((await store.get(b.key, { type: 'json' })) as WhatsAppItem[] | null) ?? []
+        this.shards.set(b.key.slice(b.key.lastIndexOf('/') + 1), new Map(items.map((i) => [i.id, i])))
+      }),
+    )
+    this.names = await readIndexed(this.userId, 'names', {})
+    // Newest first: the tab shows those first, and recent media is still on WhatsApp's servers.
+    for (const item of [...this.all()].sort((a, b) => b.sentAt.localeCompare(a.sentAt))) {
+      if (item.state === 'pending') this.enqueue(item.id)
+    }
+  }
+
+  *all(): Iterable<WhatsAppItem> {
+    for (const shard of this.shards.values()) yield* shard.values()
+  }
+
+  get(id: string, sentAt?: string): WhatsAppItem | undefined {
+    if (sentAt) return this.shards.get(monthOf(sentAt))?.get(id)
+    for (const shard of this.shards.values()) {
+      const item = shard.get(id)
+      if (item) return item
+    }
+  }
+
+  put(item: WhatsAppItem): void {
+    const month = monthOf(item.sentAt)
+    let shard = this.shards.get(month)
+    if (!shard) this.shards.set(month, (shard = new Map()))
+    shard.set(item.id, item)
+    this.dirty.add(month)
+  }
+
+  enqueue(id: string, first = false): void {
+    if (this.queued.has(id)) return
+    this.queued.add(id)
+    if (first) this.queue.unshift(id)
+    else this.queue.push(id)
+  }
+
+  dequeue(): string | undefined {
+    const id = this.queue.shift()
+    if (id) this.queued.delete(id)
+    return id
+  }
+
+  setName(jid: string | null | undefined, name: string | null | undefined): void {
+    if (!jid || !name || this.names[jid] === name) return
+    this.names[jid] = name
+    this.namesDirty = true
+  }
+
+  get pending(): number {
+    let count = 0
+    for (const item of this.all()) if (item.state === 'pending') count++
+    return count
+  }
+
+  async flush(): Promise<void> {
+    const store = indexStore()
+    const months = [...this.dirty]
+    this.dirty.clear()
+    await Promise.all(months.map((m) => store.setJSON(shardKey(this.userId, m), [...this.shards.get(m)!.values()])))
+    if (months.length > 0) await store.setJSON(`${this.userId}/chats`, this.chats())
+    if (this.namesDirty) {
+      this.namesDirty = false
+      await store.setJSON(`${this.userId}/names`, this.names)
+    }
+  }
+
+  private chats(): WhatsAppChat[] {
+    const chats = new Map<string, WhatsAppChat>()
+    for (const item of this.all()) {
+      if (item.isStatus) continue
+      const chat = chats.get(item.chat) ?? { jid: item.chat, name: '', count: 0, latest: item.sentAt }
+      chat.count++
+      if (item.sentAt > chat.latest) chat.latest = item.sentAt
+      chats.set(item.chat, chat)
+    }
+    return [...chats.values()].sort((a, b) => b.latest.localeCompare(a.latest))
+  }
+}
+
+export interface RunOptions {
+  userId: string
+  runId: string
+}
+
+/**
+ * Takes the lease for `userId` if no live run holds it. Returns false if another run
+ * does, in which case this one has nothing to do.
+ */
+async function takeLease({ userId, runId }: RunOptions): Promise<LinkState | null> {
+  let taken = false
+  const state = await updateState(userId, (state) => {
+    taken = false
+    if (state.phase === 'unlinked') return null
+    if (state.runId && state.runId !== runId && state.leaseUntil && Date.parse(state.leaseUntil) > Date.now()) return null
+    taken = true
+    return { ...state, runId, leaseUntil: new Date(Date.now() + LEASE_MS).toISOString() }
+  })
+  return taken ? state : null
+}
+
+/** Changes the state if this run still holds the lease. Returns false if it lost it. */
+async function ifHolding(userId: string, runId: string, change: (state: LinkState) => LinkState): Promise<boolean> {
+  let holding = false
+  await updateState(userId, (state) => {
+    holding = state.runId === runId
+    return holding ? change(state) : null
+  })
+  return holding
+}
+
+export async function run(options: RunOptions): Promise<void> {
+  const { userId, runId } = options
+  const started = Date.now()
+  const initial = await takeLease(options)
+  if (!initial) return log(userId, 'another run holds the connection')
+
+  if (initial.phase === 'unlinking') {
+    await unlink(userId)
+    return
+  }
+  if (initial.phase === 'logged-out') {
+    await ifHolding(userId, runId, ({ runId: _, leaseUntil: __, triggeredAt: ___, ...rest }) => rest)
+    return
+  }
+
+  const pairing = initial.phase === 'pairing'
+  const index = new Index(userId)
+  await index.load()
+  const auth = await blobAuthState(userId)
+  if (!pairing && !auth.state.creds.registered) {
+    // Linked, but the session is gone: only pairing again helps.
+    log(userId, 'no usable session, marking as logged out')
+    await ifHolding(userId, runId, ({ runId: _, leaseUntil: __, triggeredAt: ___, ...s }) => ({ ...s, phase: s.phase === 'unlinking' ? s.phase : 'logged-out' }))
+    return
+  }
+  const { version } = await fetchLatestWaWebVersion()
+
+  let sock: WASocket | undefined
+  let closed: { reason: number | undefined; error?: Error } | undefined
+  let lastNews = Date.now()
+  let pairingCodeRequested = false
+  let lost = false
+  const done = new AbortController()
+
+  const finish = (why: string) => {
+    if (!done.signal.aborted) log(userId, `finishing: ${why}`)
+    done.abort()
+  }
+
+  // Reconnects are part of normal operation: WhatsApp asks for a restart right after
+  // pairing (515), and drops connections now and then.
+  const connect = () => {
+    closed = undefined
+    sock = makeWASocket({
+      version,
+      auth: auth.state,
+      logger: quietLogger(userId),
+      // A desktop client, so WhatsApp offers the full history rather than the last few
+      // months. WhatsApp currently refuses the macOS desktop identity at registration.
+      browser: Browsers.windows('Desktop'),
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
+      // Not marking the device as online keeps the phone's notifications going.
+      markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: false,
+      getMessage: async () => undefined,
+    })
+    const ev = sock.ev
+
+    ev.on('creds.update', () => void auth.saveCreds().catch((e) => log(userId, 'saving credentials failed', e)))
+
+    ev.on('connection.update', async (update) => {
+      const { connection, qr, lastDisconnect } = update
+      try {
+        if (qr && pairing) {
+          if (initial.phoneNumber && !pairingCodeRequested) {
+            pairingCodeRequested = true
+            const code = await sock!.requestPairingCode(initial.phoneNumber)
+            await ifHolding(userId, runId, (s) => ({ ...s, pairingCode: code, qr: undefined, error: undefined }))
+          } else if (!initial.phoneNumber) {
+            const svg = await QRCode.toString(qr, { type: 'svg', margin: 1 })
+            await ifHolding(userId, runId, (s) => ({ ...s, qr: svg, error: undefined }))
+          }
+        }
+        if (connection === 'open') {
+          lastNews = Date.now()
+          const me = sock!.user ? { id: sock!.user.id, name: sock!.user.name ?? undefined } : undefined
+          await ifHolding(userId, runId, (s) => ({
+            ...s,
+            phase: 'linked',
+            me: me ?? s.me,
+            linkedAt: s.linkedAt ?? new Date().toISOString(),
+            qr: undefined,
+            pairingCode: undefined,
+            phoneNumber: undefined,
+            error: undefined,
+          }))
+          log(userId, 'connected')
+        }
+        if (connection === 'close') {
+          const reason = (lastDisconnect?.error as StatusError | undefined)?.output?.statusCode
+          closed = { reason, error: lastDisconnect?.error }
+          log(userId, `connection closed (${reason})`)
+        }
+      } catch (e) {
+        log(userId, 'connection update failed', e)
+      }
+    })
+
+    ev.on('messaging-history.set', ({ messages, contacts, chats, progress }) => {
+      lastNews = Date.now()
+      for (const c of contacts) index.setName(c.id, nameOf(c))
+      for (const c of chats as Chat[]) index.setName(c.id, c.name ?? undefined)
+      void addMessages(messages)
+      if (typeof progress === 'number') {
+        void ifHolding(userId, runId, (s) => ({ ...s, historyProgress: progress })).catch(() => {})
+      }
+    })
+    ev.on('contacts.upsert', (contacts) => contacts.forEach((c) => index.setName(c.id, nameOf(c))))
+    ev.on('contacts.update', (contacts) => contacts.forEach((c) => c.id && index.setName(c.id, nameOf(c))))
+    ev.on('chats.upsert', (chats) => chats.forEach((c) => index.setName(c.id, c.name ?? undefined)))
+    ev.on('groups.upsert', (groups) => groups.forEach((g) => index.setName(g.id, g.subject)))
+    ev.on('groups.update', (groups) => groups.forEach((g) => index.setName(g.id, g.subject)))
+    ev.on('messages.upsert', ({ messages }) => {
+      lastNews = Date.now()
+      void addMessages(messages)
+    })
+    ev.on('messages.update', (updates) => {
+      for (const { key, update } of updates) {
+        // A status deleted by whoever posted it: keep the copy, but mark it.
+        if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE && key.remoteJid && isJidStatusBroadcast(key.remoteJid)) {
+          void itemIdFor(key.remoteJid, !!key.fromMe, key.id!, key.participant).then((id) => {
+            const item = index.get(id)
+            if (item) index.put({ ...item, revoked: true })
+          })
+        }
+      }
+    })
+  }
+
+  // Messages arrive in bursts of thousands during a history sync. Each media message
+  // becomes an index entry plus a StoredMessage blob with what's needed to download it.
+  let adding = Promise.resolve()
+  const addMessages = (messages: WAMessage[]) => {
+    adding = adding.then(() =>
+      eachLimited(messages, (message) => addMessage(message).catch((e) => log(userId, 'could not index a message', e))),
+    )
+    return adding
+  }
+
+  const addMessage = async (message: WAMessage) => {
+    const { key } = message
+    if (!key?.remoteJid || !key.id) return
+    const info = mediaOf(message.message)
+    if (!info) return
+    const isStatus = isJidStatusBroadcast(key.remoteJid)
+    // The user's own statuses are left out.
+    if (isStatus && key.fromMe) return
+    const sentMs = toNumber(message.messageTimestamp) * 1000 || Date.now()
+    const id = await itemIdFor(key.remoteJid, !!key.fromMe, key.id, key.participant)
+    const sentAt = new Date(sentMs).toISOString()
+    if (index.get(id, sentAt)) return
+
+    // Newer chats address people by LID; the phone-number JID, where WhatsApp gives it,
+    // is what contact names are known by.
+    const chat = (isLidUser(key.remoteJid) && key.remoteJidAlt) || key.remoteJid
+    const participant = key.participant ? (isLidUser(key.participant) && key.participantAlt) || key.participant : undefined
+    const sender = key.fromMe ? undefined : (participant ?? chat)
+    if (sender && message.pushName) index.setName(sender, message.pushName)
+    const content = info.content as proto.Message.IImageMessage & proto.Message.IVideoMessage
+    const item: WhatsAppItem = {
+      id,
+      chat,
+      sender,
+      fromMe: !!key.fromMe,
+      isStatus,
+      sentAt,
+      kind: info.kind,
+      type: (content.mimetype ?? defaultType(info.kind)).split(';')[0].trim(),
+      size: Number(content.fileLength ?? 0),
+      state: 'pending',
+      hasThumbnail: false,
+      width: content.width ?? undefined,
+      height: content.height ?? undefined,
+      duration: content.seconds ?? undefined,
+      caption: content.caption ?? undefined,
+      voice: info.voice || undefined,
+    }
+    // Claimed in the index first, so a duplicate in the same burst is skipped.
+    index.put(item)
+    const stored: StoredMessage = { message: encodeMessage(message), attempts: 0 }
+    await messageStore().setJSON(messageKey(userId, id), stored)
+    // Live messages go first: their media is the most likely to still be on the servers.
+    index.enqueue(id, Date.now() - sentMs < STATUS_LIFETIME_MS)
+  }
+
+  // Downloads media from the queue, PARALLEL_DOWNLOADS at a time.
+  const downloadOne = async (id: string) => {
+    const item = index.get(id)
+    if (!item || (item.state !== 'pending' && item.state !== 'failed')) return
+    const stored = (await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage | null
+    if (!stored) return index.put({ ...item, state: 'failed' })
+    let message = decodeMessage(stored.message)
+    let info = mediaOf(message.message)
+    if (!info) return index.put({ ...item, state: 'failed' })
+
+    const attempt = async () => {
+      await deletePrefix(waDataStore(), waDataPrefix(userId, id))
+      return downloadMedia(userId, id, info!)
+    }
+    try {
+      let result
+      try {
+        result = await attempt()
+      } catch (e) {
+        if (!(e instanceof MediaGoneError) || !sock) throw e
+        // Gone from WhatsApp's servers: ask the phone to upload it again.
+        log(userId, `asking the phone to re-upload ${id}`)
+        message = await sock.updateMediaMessage(message)
+        info = mediaOf(message.message)!
+        await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message) })
+        result = await attempt()
+      }
+      if (!result) {
+        await deletePrefix(waDataStore(), waDataPrefix(userId, id))
+        const hasThumbnail = await storeThumbnail(userId, id, info)
+        return index.put({ ...item, state: 'too-large', hasThumbnail })
+      }
+      const image = item.kind === 'image' ? await readStored(userId, id, result.size) : undefined
+      const hasThumbnail = await storeThumbnail(userId, id, info, image)
+      index.put({
+        ...item,
+        state: 'ready',
+        size: result.size,
+        hasThumbnail,
+        duration: result.duration ?? item.duration,
+        cut: result.cut,
+      })
+    } catch (e) {
+      const attempts = stored.attempts + 1
+      const gone = e instanceof MediaGoneError || (e as StatusError)?.output?.statusCode === 404
+      log(userId, `download of ${id} failed (attempt ${attempts})`, (e as Error)?.message)
+      await messageStore().setJSON(messageKey(userId, id), { ...stored, attempts, error: (e as Error)?.message })
+      if (gone || attempts >= MAX_ATTEMPTS) {
+        const hasThumbnail = await storeThumbnail(userId, id, info).catch(() => false)
+        index.put({ ...item, state: gone ? 'unavailable' : 'failed', hasThumbnail })
+      } else {
+        index.enqueue(id)
+      }
+    }
+  }
+
+  const downloader = async () => {
+    while (!done.signal.aborted) {
+      const id = closed ? undefined : index.dequeue()
+      if (!id) {
+        await sleep(1000, done.signal)
+        continue
+      }
+      await downloadOne(id)
+    }
+  }
+
+  // Housekeeping: lease, index flushes, retries the user asked for, and deciding when to stop.
+  const keeper = async () => {
+    let lastRenew = Date.now()
+    let lastFlush = Date.now()
+    while (!done.signal.aborted) {
+      await sleep(1000, done.signal)
+      const now = Date.now()
+      if (now - lastFlush > INDEX_FLUSH_MS) {
+        lastFlush = now
+        await index.flush().catch((e) => log(userId, 'index flush failed', e))
+      }
+      if (now - lastRenew > LEASE_RENEW_MS) {
+        lastRenew = now
+        let state: LinkState | undefined
+        const holding = await ifHolding(userId, runId, (s) => {
+          state = s
+          return {
+            ...s,
+            leaseUntil: new Date(now + LEASE_MS).toISOString(),
+            lastSyncAt: s.phase === 'linked' ? new Date(now).toISOString() : s.lastSyncAt,
+            pending: index.pending,
+            retry: undefined,
+          }
+        }).catch(() => true)
+        if (!holding) {
+          lost = true
+          return finish('lease lost')
+        }
+        if (state?.phase === 'unlinking' || state?.phase === 'unlinked') return finish('unlink requested')
+        if (pairing && state?.phase === 'logged-out') return finish('pairing cancelled')
+        for (const id of state?.retry ?? []) {
+          const item = index.get(id)
+          if (item && (item.state === 'failed' || item.state === 'unavailable')) {
+            await messageStore().setJSON(messageKey(userId, id), {
+              ...((await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage),
+              attempts: 0,
+            })
+            index.put({ ...item, state: 'pending' })
+            index.enqueue(id, true)
+          }
+        }
+        const watched = state?.watchedAt ? now - Date.parse(state.watchedAt) < WATCH_GRACE_MS : false
+        const quiet = now - lastNews > QUIET_MS
+        if (pairing && state?.phase === 'pairing' && now - started > PAIRING_TIMEOUT_MS) return finish('pairing timed out')
+        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && !watched) return finish('nothing left to do')
+      }
+      if (now - started > RUN_BUDGET_MS) return finish('time budget reached')
+    }
+  }
+
+  // The connection loop: reconnect after drops until finished or logged out.
+  const connection = async () => {
+    let failures = 0
+    while (!done.signal.aborted) {
+      connect()
+      while (!closed && !done.signal.aborted) await sleep(500, done.signal)
+      if (done.signal.aborted) break
+      const reason = closed?.reason
+      if (reason === DisconnectReason.loggedOut) {
+        log(userId, 'logged out on the phone')
+        // An unlink in progress just goes on; there's no device left to log out.
+        await ifHolding(userId, runId, (s) =>
+          s.phase === 'unlinking' ? s : { ...s, phase: s.linkedAt ? 'logged-out' : 'unlinked', qr: undefined, pairingCode: undefined },
+        )
+        await deleteSession(userId)
+        return finish('logged out')
+      }
+      if (reason === DisconnectReason.connectionReplaced) return finish('another connection took over')
+      if (pairing && reason === DisconnectReason.timedOut && !auth.state.creds.registered) {
+        await ifHolding(userId, runId, (s) => ({ ...s, qr: undefined, error: 'The QR code expired. Try again.' }))
+        return finish('QR code expired')
+      }
+      if (reason === DisconnectReason.restartRequired) continue
+      failures++
+      if (failures > 5) {
+        await ifHolding(userId, runId, (s) => ({ ...s, error: `Could not stay connected to WhatsApp (${reason ?? closed?.error?.message})` }))
+        return finish('too many disconnects')
+      }
+      await sleep(2000 * failures, done.signal)
+    }
+  }
+
+  try {
+    await Promise.all([connection(), keeper(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
+  } finally {
+    await adding
+    const { state } = await getState(userId)
+    if (state.phase === 'unlinking' && state.runId === runId) {
+      // Still connected, so the device can be logged out right here.
+      if (sock && !closed) await sock.logout().catch((e) => log(userId, 'logout failed', e))
+      sock?.end(undefined)
+      await deleteEverything(userId)
+      log(userId, 'unlinked and deleted')
+    } else {
+      sock?.end(undefined)
+      await auth.flush().catch((e) => log(userId, 'final key flush failed', e))
+      await auth.saveCreds().catch(() => {})
+      await index.flush().catch((e) => log(userId, 'final index flush failed', e))
+      if (!lost) await release(userId, runId, index.pending)
+    }
+    log(userId, `run ended after ${Math.round((Date.now() - started) / 1000)} s`)
+  }
+}
+
+/**
+ * Lets go of the lease. A pairing that never completed leaves nothing worth keeping
+ * but its error message, which the tab shows next to the link button.
+ */
+async function release(userId: string, runId: string, pending: number): Promise<void> {
+  const held = await ifHolding(userId, runId, ({ runId: _, leaseUntil: __, triggeredAt: ___, ...s }) => ({
+    ...s,
+    qr: undefined,
+    pairingCode: undefined,
+    // A pairing that didn't complete goes back to where it started from.
+    phase: s.phase === 'pairing' ? (s.linkedAt ? 'logged-out' : 'unlinked') : s.phase,
+    pending,
+  })).catch((e) => log(userId, 'releasing the lease failed', e))
+  if (!held) return
+  const { state: after } = await getState(userId)
+  if (after.phase === 'unlinked') {
+    await deleteEverything(userId)
+    if (after.error) await stateStore().setJSON(userId, { phase: 'unlinked', error: after.error } satisfies LinkState)
+  }
+}
+
+/** Logs the device out on WhatsApp's side, if it can still connect, then deletes everything. */
+async function unlink(userId: string): Promise<void> {
+  // Started for an unlink with no run connected: connect just long enough to log out.
+  try {
+    const auth = await blobAuthState(userId)
+    if (auth.state.creds.registered) {
+      const { version } = await fetchLatestWaWebVersion()
+      const sock = makeWASocket({ version, auth: auth.state, logger: quietLogger(userId), browser: Browsers.windows('Desktop'), markOnlineOnConnect: false })
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(resolve, 20_000)
+        sock.ev.on('connection.update', async ({ connection }) => {
+          if (connection === 'open') {
+            await sock.logout().catch(() => {})
+            clearTimeout(timeout)
+            resolve()
+          }
+          if (connection === 'close') {
+            clearTimeout(timeout)
+            resolve()
+          }
+        })
+      })
+      sock.end(undefined)
+    }
+  } catch (e) {
+    // The device may already be gone on the phone; deleting is what matters.
+    log(userId, 'logout during unlink failed', e)
+  }
+  await deleteEverything(userId)
+  log(userId, 'unlinked and deleted')
+}
+
+function defaultType(kind: WhatsAppItem['kind']): string {
+  return kind === 'image' ? 'image/jpeg' : kind === 'video' ? 'video/mp4' : 'audio/ogg'
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+}
+
+/** Fresh id for a run. */
+export const newRunId = () => randomBytes(8).toString('hex')
+
+

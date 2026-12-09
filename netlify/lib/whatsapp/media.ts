@@ -1,0 +1,186 @@
+import {
+  downloadContentFromMessage,
+  downloadEncryptedContent,
+  getMediaKeys,
+  getUrlFromDirectPath,
+  isWhatsAppMediaHost,
+  normalizeMessageContent,
+  proto,
+  type WAMessage,
+} from 'baileys'
+import { Jimp } from 'jimp'
+import { CHUNK_SIZE } from '../../../shared/media'
+import { MAX_WHATSAPP_BYTES, type WhatsAppKind } from '../../../shared/whatsapp'
+import { cutBytes, planCut, type RangeReader } from './mp4cut'
+import { waChunkKey, waDataStore, waThumbnailKey } from './store'
+
+type MediaContent = proto.Message.IImageMessage | proto.Message.IVideoMessage | proto.Message.IAudioMessage
+
+export interface MediaInfo {
+  kind: WhatsAppKind
+  /** Key for Baileys' media decryption. */
+  mediaType: 'image' | 'video' | 'audio' | 'ptv'
+  content: MediaContent
+  voice: boolean
+}
+
+/** The image, video or audio of a message, looking inside view-once and disappearing wrappers. */
+export function mediaOf(message: proto.IMessage | null | undefined): MediaInfo | null {
+  const m = normalizeMessageContent(message)
+  if (!m) return null
+  if (m.imageMessage) return { kind: 'image', mediaType: 'image', content: m.imageMessage, voice: false }
+  if (m.videoMessage) return { kind: 'video', mediaType: 'video', content: m.videoMessage, voice: false }
+  if (m.ptvMessage) return { kind: 'video', mediaType: 'ptv', content: m.ptvMessage, voice: false }
+  if (m.audioMessage) return { kind: 'audio', mediaType: 'audio', content: m.audioMessage, voice: !!m.audioMessage.ptt }
+  return null
+}
+
+// Protobuf's own JSON form: bytes as base64, 64-bit numbers as strings.
+export const encodeMessage = (message: WAMessage) => JSON.stringify(proto.WebMessageInfo.fromObject(message).toJSON())
+export const decodeMessage = (text: string): WAMessage => proto.WebMessageInfo.fromObject(JSON.parse(text)) as WAMessage
+
+/** Thrown for media WhatsApp's servers no longer have. */
+export class MediaGoneError extends Error {}
+
+class TooLargeError extends Error {}
+
+function downloadUrl(content: MediaContent): string {
+  if (content.directPath) return getUrlFromDirectPath(content.directPath)
+  if (content.url && isWhatsAppMediaHost(new URL(content.url).hostname)) return content.url
+  throw new MediaGoneError('No download location')
+}
+
+function statusOf(e: unknown): number | undefined {
+  const err = e as { output?: { statusCode?: number }; statusCode?: number }
+  return err?.output?.statusCode ?? err?.statusCode
+}
+
+/** Turns WhatsApp's "not here any more" answers into MediaGoneError. */
+function gone(e: unknown): unknown {
+  const status = statusOf(e)
+  return status === 404 || status === 410 ? new MediaGoneError(`WhatsApp answered ${status}`) : e
+}
+
+/** Writes a stream of buffers as CHUNK_SIZE blobs. Returns the number of bytes written. */
+async function storeChunks(userId: string, itemId: string, parts: AsyncIterable<Buffer | Uint8Array>): Promise<number> {
+  const store = waDataStore()
+  let pending: Buffer[] = []
+  let pendingBytes = 0
+  let index = 0
+  let total = 0
+  const write = async (chunk: Buffer) => {
+    await store.set(waChunkKey(userId, itemId, index++), chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.length) as ArrayBuffer)
+  }
+  for await (const part of parts) {
+    pending.push(Buffer.from(part))
+    pendingBytes += part.length
+    total += part.length
+    while (pendingBytes >= CHUNK_SIZE) {
+      const all = Buffer.concat(pending)
+      await write(all.subarray(0, CHUNK_SIZE))
+      pending = [all.subarray(CHUNK_SIZE)]
+      pendingBytes = all.length - CHUNK_SIZE
+    }
+  }
+  if (pendingBytes > 0 || index === 0) await write(Buffer.concat(pending))
+  return total
+}
+
+function rangeReader(url: string, content: MediaContent, mediaType: MediaInfo['mediaType'], size: number): RangeReader {
+  let keys: Awaited<ReturnType<typeof getMediaKeys>> | undefined
+  return {
+    size,
+    async read(start, end) {
+      keys ??= await getMediaKeys(content.mediaKey!, mediaType)
+      const stream = await downloadEncryptedContent(url, keys, { startByte: start, endByte: end })
+      const parts: Buffer[] = []
+      for await (const part of stream) parts.push(part as Buffer)
+      const bytes = Buffer.concat(parts)
+      if (bytes.length !== end - start) throw new Error(`Range ${start}-${end} returned ${bytes.length} bytes`)
+      return bytes
+    },
+  }
+}
+
+export interface Downloaded {
+  size: number
+  cut?: { originalSize: number; originalDuration: number }
+  duration?: number
+}
+
+/**
+ * Downloads, decrypts and stores the media of a message. Files up to 200 MB are kept
+ * whole; larger MP4 and QuickTime videos are cut at a keyframe to fit. Returns null for
+ * anything else over the limit.
+ */
+export async function downloadMedia(userId: string, itemId: string, info: MediaInfo): Promise<Downloaded | null> {
+  const { content, mediaType } = info
+  if (!content.mediaKey) throw new MediaGoneError('No media key')
+  const url = downloadUrl(content)
+  const size = Number(content.fileLength ?? 0)
+
+  // Without an announced size, download in full and give up past the limit.
+  if (size <= MAX_WHATSAPP_BYTES || !size) {
+    try {
+      const stream = await downloadContentFromMessage({ mediaKey: content.mediaKey, directPath: content.directPath, url: content.url }, mediaType)
+      let total = 0
+      const limited = (async function* () {
+        for await (const part of stream) {
+          total += part.length
+          if (total > MAX_WHATSAPP_BYTES) throw new TooLargeError()
+          yield part as Buffer
+        }
+      })()
+      return { size: await storeChunks(userId, itemId, limited) }
+    } catch (e) {
+      if (e instanceof TooLargeError) return null
+      throw gone(e)
+    }
+  }
+
+  if (info.kind !== 'video') return null
+  const reader = rangeReader(url, content, mediaType, size)
+  try {
+    const plan = await planCut(reader, MAX_WHATSAPP_BYTES)
+    if (!plan) return null
+    const written = await storeChunks(userId, itemId, cutBytes(plan, reader))
+    return { size: written, duration: plan.duration, cut: { originalSize: size, originalDuration: plan.originalDuration } }
+  } catch (e) {
+    throw gone(e)
+  }
+}
+
+const THUMBNAIL_EDGE = 480
+
+/** Stores a JPEG thumbnail: rendered from the image itself, or WhatsApp's own preview. */
+export async function storeThumbnail(userId: string, itemId: string, info: MediaInfo, image?: Buffer): Promise<boolean> {
+  let jpeg: Buffer | undefined
+  if (image) {
+    try {
+      const picture = await Jimp.read(image)
+      picture.scaleToFit({ w: THUMBNAIL_EDGE, h: THUMBNAIL_EDGE })
+      jpeg = await picture.getBuffer('image/jpeg', { quality: 80 })
+    } catch {
+      // Formats Jimp can't read fall back to WhatsApp's preview.
+    }
+  }
+  const preview = (info.content as proto.Message.IImageMessage).jpegThumbnail
+  if (!jpeg && preview?.length) jpeg = Buffer.from(preview)
+  if (!jpeg) return false
+  await waDataStore().set(waThumbnailKey(userId, itemId), jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.length) as ArrayBuffer, {
+    metadata: { type: 'image/jpeg' },
+  })
+  return true
+}
+
+/** Reads a stored file back (only used for images, to render their thumbnail). */
+export async function readStored(userId: string, itemId: string, size: number): Promise<Buffer> {
+  const store = waDataStore()
+  const parts: Buffer[] = []
+  for (let i = 0; i * CHUNK_SIZE < size; i++) {
+    const chunk = await store.get(waChunkKey(userId, itemId, i), { type: 'arrayBuffer' })
+    if (!chunk) throw new Error(`Chunk ${i} missing`)
+    parts.push(Buffer.from(chunk))
+  }
+  return Buffer.concat(parts)
+}

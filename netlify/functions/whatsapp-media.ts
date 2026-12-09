@@ -1,0 +1,51 @@
+import type { Config } from '@netlify/functions'
+import { STATUS_LIFETIME_MS, type WhatsAppItem, type WhatsAppPage } from '../../shared/whatsapp'
+import { error, json, requireUser } from '../lib/http'
+import { readIndex, readIndexed, type Chats } from '../lib/whatsapp/store'
+
+const PAGE_SIZE = 120
+
+// Lists WhatsApp media, newest first, `PAGE_SIZE` at a time.
+//   ?view=statuses           contacts' statuses from the last 24 hours
+//   ?view=chats[&chat=JID]   chat media, optionally of one chat
+//   &kind=image|video|audio  only that kind
+//   &offset=N                next page
+export default async (req: Request) => {
+  const user = await requireUser()
+  if (user instanceof Response) return user
+  const params = new URL(req.url).searchParams
+  const view = params.get('view') ?? 'chats'
+  if (view !== 'chats' && view !== 'statuses') return error(400, 'Unknown view')
+  const chat = params.get('chat')
+  const kind = params.get('kind')
+  const offset = Math.max(0, Number(params.get('offset')) || 0)
+
+  const [all, names, imports] = await Promise.all([
+    readIndex(user.id),
+    readIndexed<Record<string, string>>(user.id, 'names', {}),
+    readIndexed<Record<string, string>>(user.id, 'imports', {}),
+  ])
+  const statusCutoff = new Date(Date.now() - STATUS_LIFETIME_MS).toISOString()
+  const matches = (item: WhatsAppItem) =>
+    (view === 'statuses' ? item.isStatus && item.sentAt > statusCutoff : !item.isStatus) &&
+    (!chat || item.chat === chat) &&
+    (!kind || item.kind === kind)
+  const filtered = all.filter(matches)
+  const items = filtered.slice(offset, offset + PAGE_SIZE).map((item) => ({ ...item, importedAs: imports[item.id] }))
+
+  const pageNames: Record<string, string> = {}
+  for (const item of items) {
+    for (const jid of [item.chat, item.sender]) if (jid && names[jid]) pageNames[jid] = names[jid]
+  }
+  const page: WhatsAppPage = { items, names: pageNames, total: filtered.length }
+  if (view === 'chats' && offset === 0) {
+    const chats = await readIndexed<Chats>(user.id, 'chats', [])
+    page.chats = chats.map((c) => ({ ...c, name: names[c.jid] ?? '' }))
+  }
+  return json(page)
+}
+
+export const config: Config = {
+  path: '/api/whatsapp/media',
+  method: 'GET',
+}

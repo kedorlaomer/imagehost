@@ -1,4 +1,5 @@
-import { CHUNK_SIZE, type MediaRecord } from '../../shared/media'
+import type { Store } from '@netlify/blobs'
+import { CHUNK_SIZE } from '../../shared/media'
 import { error } from './http'
 import { chunkKey, dataStore, getRecord, thumbnailKey } from './storage'
 
@@ -8,7 +9,7 @@ import { chunkKey, dataStore, getRecord, thumbnailKey } from './storage'
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 // The content of a media id never changes, so the browser may keep it.
-const CACHE_CONTROL = 'private, max-age=31536000, immutable'
+export const CACHE_CONTROL = 'private, max-age=31536000, immutable'
 // Shared through a feed or album, the same bytes may stop being visible to this URL
 // (label removed, publication disabled), so a browser should check back now and then.
 export const SHARED_CACHE_CONTROL = 'private, max-age=3600'
@@ -36,8 +37,13 @@ function parseRange(header: string | null, size: number): ByteRange | 'invalid' 
   return { start, end }
 }
 
-function streamBytes(userId: string, record: MediaRecord, { start, end }: ByteRange): ReadableStream<Uint8Array> {
-  const store = dataStore()
+/** Where a file's chunks are: chunk `index` holds bytes from `index * CHUNK_SIZE` on. */
+export interface ChunkSource {
+  store: Store
+  key: (index: number) => string
+}
+
+function streamBytes({ store, key }: ChunkSource, { start, end }: ByteRange, label: string): ReadableStream<Uint8Array> {
   let index = Math.floor(start / CHUNK_SIZE)
   const lastIndex = Math.floor(end / CHUNK_SIZE)
   return new ReadableStream({
@@ -46,9 +52,9 @@ function streamBytes(userId: string, record: MediaRecord, { start, end }: ByteRa
         controller.close()
         return
       }
-      const chunk = await store.get(chunkKey(userId, record.id, index), { type: 'arrayBuffer' })
+      const chunk = await store.get(key(index), { type: 'arrayBuffer' })
       if (!chunk) {
-        controller.error(new Error(`Chunk ${index} of ${record.id} is missing`))
+        controller.error(new Error(`Chunk ${index} of ${label} is missing`))
         return
       }
       const chunkStart = index * CHUNK_SIZE
@@ -60,40 +66,54 @@ function streamBytes(userId: string, record: MediaRecord, { start, end }: ByteRa
   })
 }
 
-/** Serves a finished media item's bytes, honouring Range requests. */
-export async function serveContent(ownerId: string, id: string, req: Request, cacheControl = CACHE_CONTROL): Promise<Response> {
+export interface StoredFile {
+  source: ChunkSource
+  size: number
+  type: string
+  name: string
+}
+
+/** Serves a stored file's bytes, honouring Range requests. */
+export function serveFile(file: StoredFile, req: Request, cacheControl = CACHE_CONTROL): Response {
   // Config's `method` can't list HEAD, so methods are filtered here instead.
   if (req.method !== 'GET' && req.method !== 'HEAD') return error(405, 'Method not allowed')
-  const record = await getRecord(ownerId, id)
-  if (!record || record.status !== 'ready') return error(404, 'Not found')
-
-  const requested = parseRange(req.headers.get('range'), record.size)
+  const { size } = file
+  const requested = parseRange(req.headers.get('range'), size)
   if (requested === 'invalid') {
-    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${record.size}` } })
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } })
   }
 
   const headers = new Headers({
-    'Content-Type': record.type,
+    'Content-Type': file.type,
     'Accept-Ranges': 'bytes',
     'Cache-Control': cacheControl,
-    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`,
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
     'X-Content-Type-Options': 'nosniff',
   })
 
-  if (!requested && record.size <= MAX_RESPONSE_BYTES) {
-    headers.set('Content-Length', String(record.size))
-    const body = req.method === 'HEAD' ? null : streamBytes(ownerId, record, { start: 0, end: record.size - 1 })
+  if (!requested && size <= MAX_RESPONSE_BYTES) {
+    headers.set('Content-Length', String(size))
+    const body = req.method === 'HEAD' ? null : streamBytes(file.source, { start: 0, end: size - 1 }, file.name)
     return new Response(body, { status: 200, headers })
   }
 
   // Either a range was requested, or the file is too large for one response and the
   // client gets a partial response it can continue from (media elements always do).
   const start = requested?.start ?? 0
-  const end = Math.min(requested?.end ?? record.size - 1, start + MAX_RESPONSE_BYTES - 1)
-  headers.set('Content-Range', `bytes ${start}-${end}/${record.size}`)
+  const end = Math.min(requested?.end ?? size - 1, start + MAX_RESPONSE_BYTES - 1)
+  headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
   headers.set('Content-Length', String(end - start + 1))
-  const body = req.method === 'HEAD' ? null : streamBytes(ownerId, record, { start, end })
+  const body = req.method === 'HEAD' ? null : streamBytes(file.source, { start, end }, file.name)
   return new Response(body, { status: 206, headers })
+}
+
+/** Serves a finished media item's bytes, honouring Range requests. */
+export async function serveContent(ownerId: string, id: string, req: Request, cacheControl = CACHE_CONTROL): Promise<Response> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return error(405, 'Method not allowed')
+  const record = await getRecord(ownerId, id)
+  if (!record || record.status !== 'ready') return error(404, 'Not found')
+  const source = { store: dataStore(), key: (index: number) => chunkKey(ownerId, record.id, index) }
+  return serveFile({ source, size: record.size, type: record.type, name: record.name }, req, cacheControl)
 }
 
 /**
@@ -102,7 +122,12 @@ export async function serveContent(ownerId: string, id: string, req: Request, ca
  */
 export async function serveThumbnail(ownerId: string, id: string, cacheControl = CACHE_CONTROL): Promise<Response> {
   if (!(await getRecord(ownerId, id))) return error(404, 'Not found')
-  const thumbnail = await dataStore().getWithMetadata(thumbnailKey(ownerId, id), { type: 'arrayBuffer' })
+  return serveStoredThumbnail(dataStore(), thumbnailKey(ownerId, id), cacheControl)
+}
+
+/** Serves a thumbnail blob, typed by its `type` metadata. */
+export async function serveStoredThumbnail(store: Store, key: string, cacheControl = CACHE_CONTROL): Promise<Response> {
+  const thumbnail = await store.getWithMetadata(key, { type: 'arrayBuffer' })
   if (!thumbnail) return error(404, 'Not found')
 
   return new Response(thumbnail.data, {
