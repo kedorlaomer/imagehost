@@ -47,6 +47,11 @@ export interface LinkState {
   watchedAt?: string
   /** Items the user asked to download again. */
   retry?: string[]
+  /**
+   * Set by hand to ask the phone, once, for statuses older than the oldest one stored
+   * (an on-demand history request). The run clears it when it sends the request.
+   */
+  requestStatusHistory?: boolean
 }
 
 export interface StoredMessage {

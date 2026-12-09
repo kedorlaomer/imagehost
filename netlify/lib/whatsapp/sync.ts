@@ -1,7 +1,9 @@
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadHistory,
   fetchLatestWaWebVersion,
+  getHistoryMsg,
 
   isJidStatusBroadcast,
   isLidUser,
@@ -13,6 +15,7 @@ import makeWASocket, {
   type WASocket,
 } from 'baileys'
 import { randomBytes } from 'node:crypto'
+import { inflateSync } from 'node:zlib'
 import QRCode from 'qrcode'
 import { STATUS_LIFETIME_MS, type WhatsAppChat, type WhatsAppItem } from '../../../shared/whatsapp'
 import { blobAuthState, isPaired } from './auth'
@@ -306,6 +309,7 @@ export async function run(options: RunOptions): Promise<void> {
             error: undefined,
           }))
           log(userId, 'connected')
+          void requestStatusHistory().catch((e) => log(userId, 'status history request failed', e))
         }
         if (connection === 'close') {
           const reason = (lastDisconnect?.error as StatusError | undefined)?.output?.statusCode
@@ -334,6 +338,7 @@ export async function run(options: RunOptions): Promise<void> {
     ev.on('messages.upsert', ({ messages }) => {
       lastNews = Date.now()
       void addMessages(messages)
+      for (const message of messages) void addStatusHistory(message).catch((e) => log(userId, 'reading status history failed', e))
     })
     ev.on('messages.update', (updates) => {
       for (const { key, update } of updates) {
@@ -402,6 +407,42 @@ export async function run(options: RunOptions): Promise<void> {
     await messageStore().setJSON(messageKey(userId, id), stored)
     // Live messages go first: their media is the most likely to still be on the servers.
     index.enqueue(id, Date.now() - sentMs < STATUS_LIFETIME_MS)
+  }
+
+  // Statuses come in history batches too, but Baileys drops a batch's `statusV3Messages`:
+  // the statuses up at pairing (INITIAL_STATUS_V3) and, possibly, those sent in answer to
+  // an on-demand request. Those batches are small, so they are fetched again and read here.
+  const addStatusHistory = async (message: WAMessage) => {
+    // The phone's answer to a request it can't or won't serve comes as a response message.
+    const response = message.message?.protocolMessage?.peerDataOperationRequestResponseMessage
+    if (response) {
+      const types = (response.peerDataOperationResult ?? []).map((r) => Object.keys(r).filter((k) => r[k as keyof typeof r] != null).join('+'))
+      log(userId, `phone answered request ${response.stanzaId}: ${types.join(', ') || 'empty'}`)
+    }
+    const notification = message.message && getHistoryMsg(message.message)
+    if (!notification) return
+    const type = proto.HistorySync.HistorySyncType[notification.syncType ?? -1] ?? notification.syncType
+    if (notification.syncType !== proto.HistorySync.HistorySyncType.INITIAL_STATUS_V3 && notification.syncType !== proto.HistorySync.HistorySyncType.ON_DEMAND) return
+    const history = notification.initialHistBootstrapInlinePayload?.length
+      ? proto.HistorySync.decode(inflateSync(notification.initialHistBootstrapInlinePayload))
+      : await downloadHistory(notification, {})
+    const chats = history.conversations.map((c) => `${c.id?.split('@')[1]}:${c.messages?.length ?? 0}`)
+    log(userId, `history batch ${type}: ${history.statusV3Messages.length} statuses, conversations ${chats.join(' ') || 'none'}`)
+    await addMessages(history.statusV3Messages as WAMessage[])
+  }
+
+  // Asks the phone for statuses older than the oldest one stored, if the state asks for it.
+  let statusHistoryRequested = false
+  const requestStatusHistory = async () => {
+    if (statusHistoryRequested || !(await getState(userId)).state.requestStatusHistory) return
+    statusHistoryRequested = true
+    await ifHolding(userId, runId, ({ requestStatusHistory: _, ...s }) => s)
+    const oldest = [...index.all()].filter((i) => i.isStatus).sort((a, b) => a.sentAt.localeCompare(b.sentAt))[0]
+    const stored = oldest && ((await messageStore().get(messageKey(userId, oldest.id), { type: 'json' })) as StoredMessage | null)
+    if (!stored) return log(userId, 'status history: no stored status to start from')
+    const anchor = decodeMessage(stored.message)
+    const requestId = await sock!.fetchMessageHistory(50, anchor.key, Date.parse(oldest.sentAt))
+    log(userId, `status history: asked the phone for statuses before ${oldest.sentAt} (request ${requestId})`)
   }
 
   // Downloads media from the queue, PARALLEL_DOWNLOADS at a time.
