@@ -33,6 +33,13 @@ async function writeSealed(key: string, value: unknown): Promise<void> {
   await authStore().set(key, seal(encode(value), key))
 }
 
+/**
+ * Whether the credentials belong to a paired device. Baileys sets `registered` only when
+ * pairing by code; a QR pairing leaves it false. What every completed pairing leaves
+ * behind is the device's own JID and the account's signed device identity.
+ */
+export const isPaired = (creds: AuthenticationCreds) => !!creds.me?.id && !!creds.account
+
 export interface BlobAuthState {
   state: AuthenticationState
   saveCreds: () => Promise<void>

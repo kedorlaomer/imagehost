@@ -152,14 +152,28 @@ export async function downloadMedia(userId: string, itemId: string, info: MediaI
 
 const THUMBNAIL_EDGE = 480
 
+// Jimp decodes a photo into a full-size bitmap: a 12-megapixel photo takes some 250 MB
+// while its thumbnail is made. One at a time keeps a run within its 1 GB of memory.
+let rendering = Promise.resolve()
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const result = rendering.then(task)
+  rendering = result.then(
+    () => {},
+    () => {},
+  )
+  return result
+}
+
 /** Stores a JPEG thumbnail: rendered from the image itself, or WhatsApp's own preview. */
 export async function storeThumbnail(userId: string, itemId: string, info: MediaInfo, image?: Buffer): Promise<boolean> {
   let jpeg: Buffer | undefined
   if (image) {
     try {
-      const picture = await Jimp.read(image)
-      picture.scaleToFit({ w: THUMBNAIL_EDGE, h: THUMBNAIL_EDGE })
-      jpeg = await picture.getBuffer('image/jpeg', { quality: 80 })
+      jpeg = await oneAtATime(async () => {
+        const picture = await Jimp.read(image)
+        picture.scaleToFit({ w: THUMBNAIL_EDGE, h: THUMBNAIL_EDGE })
+        return picture.getBuffer('image/jpeg', { quality: 80 })
+      })
     } catch {
       // Formats Jimp can't read fall back to WhatsApp's preview.
     }

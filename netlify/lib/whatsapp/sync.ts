@@ -15,7 +15,7 @@ import makeWASocket, {
 import { randomBytes } from 'node:crypto'
 import QRCode from 'qrcode'
 import { STATUS_LIFETIME_MS, type WhatsAppChat, type WhatsAppItem } from '../../../shared/whatsapp'
-import { blobAuthState } from './auth'
+import { blobAuthState, isPaired } from './auth'
 import { decodeMessage, downloadMedia, encodeMessage, mediaOf, MediaGoneError, readStored, storeThumbnail } from './media'
 import {
   deleteEverything,
@@ -62,6 +62,8 @@ const PAIRING_TIMEOUT_MS = 5 * 60 * 1000
 const INDEX_FLUSH_MS = 3000
 const MAX_ATTEMPTS = 3
 const PARALLEL_DOWNLOADS = 3
+/** Functions have 1 GB; above this, a run logs its memory use. */
+const HIGH_MEMORY_BYTES = 700 * 1024 * 1024
 
 /** Baileys' errors are Boom errors, which carry an HTTP-like status code. */
 type StatusError = Error & { output?: { statusCode?: number } }
@@ -235,7 +237,7 @@ export async function run(options: RunOptions): Promise<void> {
   const index = new Index(userId)
   await index.load()
   const auth = await blobAuthState(userId)
-  if (!pairing && !auth.state.creds.registered) {
+  if (!pairing && !isPaired(auth.state.creds)) {
     // Linked, but the session is gone: only pairing again helps.
     log(userId, 'no usable session, marking as logged out')
     await ifHolding(userId, runId, ({ runId: _, leaseUntil: __, triggeredAt: ___, ...s }) => ({ ...s, phase: s.phase === 'unlinking' ? s.phase : 'logged-out' }))
@@ -482,6 +484,9 @@ export async function run(options: RunOptions): Promise<void> {
       }
       if (now - lastRenew > LEASE_RENEW_MS) {
         lastRenew = now
+        // A run that runs out of memory is killed without a word; this leaves a trace.
+        const rss = process.memoryUsage().rss
+        if (rss > HIGH_MEMORY_BYTES) log(userId, `memory high: ${Math.round(rss / 1024 / 1024)} MB`)
         let state: LinkState | undefined
         const holding = await ifHolding(userId, runId, (s) => {
           state = s
@@ -537,7 +542,7 @@ export async function run(options: RunOptions): Promise<void> {
         return finish('logged out')
       }
       if (reason === DisconnectReason.connectionReplaced) return finish('another connection took over')
-      if (pairing && reason === DisconnectReason.timedOut && !auth.state.creds.registered) {
+      if (pairing && reason === DisconnectReason.timedOut && !isPaired(auth.state.creds)) {
         await ifHolding(userId, runId, (s) => ({ ...s, qr: undefined, error: 'The QR code expired. Try again.' }))
         return finish('QR code expired')
       }
@@ -599,7 +604,7 @@ async function unlink(userId: string): Promise<void> {
   // Started for an unlink with no run connected: connect just long enough to log out.
   try {
     const auth = await blobAuthState(userId)
-    if (auth.state.creds.registered) {
+    if (isPaired(auth.state.creds)) {
       const { version } = await fetchLatestWaWebVersion()
       const sock = makeWASocket({ version, auth: auth.state, logger: quietLogger(userId), browser: Browsers.windows('Desktop'), markOnlineOnConnect: false })
       await new Promise<void>((resolve) => {
