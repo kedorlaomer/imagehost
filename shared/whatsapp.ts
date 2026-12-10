@@ -53,7 +53,7 @@ export interface WhatsAppItem {
 }
 
 /** URL of an item's file, thumbnail or action. The month locates it in the index. */
-export const whatsAppItemUrl = (item: Pick<WhatsAppItem, 'id' | 'sentAt'>, part: 'content' | 'thumbnail' | 'retry' | 'import') =>
+export const whatsAppItemUrl = (item: Pick<WhatsAppItem, 'id' | 'sentAt'>, part: 'content' | 'thumbnail' | 'video-thumbnail' | 'retry' | 'import') =>
   `/api/whatsapp/media/${item.id}/${part}?m=${item.sentAt.slice(0, 7)}`
 
 /** Whether an item can be copied into My media: a downloaded image or video the gallery can show. */

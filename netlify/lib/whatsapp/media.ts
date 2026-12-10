@@ -12,7 +12,7 @@ import {
 } from 'baileys'
 import { Jimp } from 'jimp'
 import { createHash } from 'node:crypto'
-import { CHUNK_SIZE } from '../../../shared/media'
+import { CHUNK_SIZE, MAX_THUMBNAIL_BYTES } from '../../../shared/media'
 import { MAX_WHATSAPP_BYTES, type WhatsAppKind } from '../../../shared/whatsapp'
 import { cutBytes, planCut, type RangeReader } from './mp4cut'
 import { waChunkKey, waDataStore, waThumbnailKey } from './store'
@@ -193,6 +193,35 @@ function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
   return result
 }
 
+/**
+ * WhatsApp's preview stored on its servers, which some messages carry instead of an
+ * inline one. Encrypted with keys of its own, except in Channels; checked against its SHA-256.
+ */
+async function fetchPreview(info: MediaInfo): Promise<Buffer | undefined> {
+  const content = info.content as proto.Message.IImageMessage
+  if (info.kind === 'audio' || !content.thumbnailDirectPath) return undefined
+  try {
+    const url = getUrlFromDirectPath(content.thumbnailDirectPath)
+    const stream = content.mediaKey
+      ? await downloadEncryptedContent(url, await getMediaKeys(content.mediaKey, info.kind === 'image' ? 'thumbnail-image' : 'thumbnail-video'))
+      : await plainStream(url)
+    const parts: Buffer[] = []
+    let total = 0
+    for await (const part of stream) {
+      total += part.length
+      if (total > MAX_THUMBNAIL_BYTES) return undefined
+      parts.push(part as Buffer)
+    }
+    const bytes = Buffer.concat(parts)
+    const expected = content.thumbnailSha256
+    if (expected?.length ? !createHash('sha256').update(bytes).digest().equals(Buffer.from(expected)) : !content.mediaKey) return undefined
+    return bytes
+  } catch {
+    // A thumbnail is nice to have; the browser makes one for videos without.
+    return undefined
+  }
+}
+
 /** Stores a JPEG thumbnail: rendered from the image itself, or WhatsApp's own preview. */
 export async function storeThumbnail(userId: string, itemId: string, info: MediaInfo, image?: Buffer): Promise<boolean> {
   let jpeg: Buffer | undefined
@@ -209,6 +238,7 @@ export async function storeThumbnail(userId: string, itemId: string, info: Media
   }
   const preview = (info.content as proto.Message.IImageMessage).jpegThumbnail
   if (!jpeg && preview?.length) jpeg = Buffer.from(preview)
+  jpeg ??= await fetchPreview(info)
   if (!jpeg) return false
   await waDataStore().set(waThumbnailKey(userId, itemId), jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.length) as ArrayBuffer, {
     metadata: { type: 'image/jpeg' },

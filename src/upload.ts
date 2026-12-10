@@ -67,6 +67,15 @@ async function imagePreview(file: File): Promise<Preview> {
 
 async function videoPreview(file: File): Promise<Preview> {
   const url = URL.createObjectURL(file)
+  try {
+    return await videoPreviewOf(url)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** Dimensions, duration and a thumbnail of the video at `url`, which must be same-origin or a blob URL. */
+export async function videoPreviewOf(url: string): Promise<Preview> {
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
@@ -85,7 +94,9 @@ async function videoPreview(file: File): Promise<Preview> {
     })
     return { thumbnail: await drawThumbnail(video, width, height), width, height, duration }
   } finally {
-    URL.revokeObjectURL(url)
+    // Lets the browser drop the buffered video at once.
+    video.removeAttribute('src')
+    video.load()
   }
 }
 

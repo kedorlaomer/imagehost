@@ -548,6 +548,7 @@ export async function run(options: RunOptions): Promise<void> {
             lastSyncAt: s.phase === 'linked' ? new Date(now).toISOString() : s.lastSyncAt,
             pending: index.pending,
             retry: undefined,
+            thumbnails: undefined,
           }
         }).catch(() => true)
         if (!holding) {
@@ -566,6 +567,10 @@ export async function run(options: RunOptions): Promise<void> {
             index.put({ ...item, state: 'pending' })
             index.enqueue(id, true)
           }
+        }
+        for (const id of state?.thumbnails ?? []) {
+          const item = index.get(id)
+          if (item && item.state === 'ready' && !item.hasThumbnail) index.put({ ...item, hasThumbnail: true })
         }
         const watched = state?.watchedAt ? now - Date.parse(state.watchedAt) < WATCH_GRACE_MS : false
         const quiet = now - lastNews > QUIET_MS

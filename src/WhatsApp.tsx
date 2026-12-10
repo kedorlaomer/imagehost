@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import {
   isImportable,
   jidLabel,
@@ -11,6 +11,7 @@ import {
 } from '../shared/whatsapp'
 import { LabelPicker, type LabelChanges } from './LabelPicker'
 import { labelApi, useLabels } from './labelApi'
+import { videoPreviewOf } from './upload'
 
 /** How often the tab asks for the link status; each ask also keeps the sync connected. */
 const POLL_MS = 4000
@@ -20,6 +21,62 @@ const RELOAD_MS = 15_000
 const PARALLEL_IMPORTS = 3
 /** Stands in for the gallery id of an item not yet in My media while its labels are picked. */
 const PLACEHOLDER = 'whatsapp:'
+/** A video that hasn't produced a frame by then (a stalled download, say) is given up on. */
+const RENDER_TIMEOUT_MS = 20_000
+
+// Videos that came without a thumbnail get one rendered here, from a frame of the video,
+// once their tile is on screen. It is shown at once and stored for next time.
+const renderedThumbnails = new Map<string, Promise<string | null>>()
+let rendering = Promise.resolve()
+
+function renderVideoThumbnail(item: WhatsAppItem): Promise<string | null> {
+  let result = renderedThumbnails.get(item.id)
+  if (!result) {
+    // One at a time: each render loads the start of a video.
+    result = rendering.then(async () => {
+      try {
+        const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out')), RENDER_TIMEOUT_MS))
+        const { thumbnail } = await Promise.race([videoPreviewOf(whatsAppItemUrl(item, 'content')), timeout])
+        if (!thumbnail) return null
+        // Storing it is best-effort; the tile shows it either way.
+        void fetch(whatsAppItemUrl(item, 'video-thumbnail'), {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': thumbnail.type },
+          body: thumbnail,
+        }).catch(() => {})
+        return URL.createObjectURL(thumbnail)
+      } catch {
+        return null
+      }
+    })
+    rendering = result.then(() => {})
+    renderedThumbnails.set(item.id, result)
+  }
+  return result
+}
+
+/** A thumbnail rendered in the browser for a downloaded video without one, once `ref` is on screen. */
+function useVideoThumbnail(item: WhatsAppItem, ref: RefObject<HTMLElement | null>): string | null {
+  const [url, setUrl] = useState<string | null>(null)
+  const wanted = item.kind === 'video' && item.state === 'ready' && !item.hasThumbnail
+  useEffect(() => {
+    const element = ref.current
+    if (!wanted || !element) return
+    let live = true
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return
+      observer.disconnect()
+      void renderVideoThumbnail(item).then((rendered) => live && setUrl(rendered))
+    })
+    observer.observe(element)
+    return () => {
+      live = false
+      observer.disconnect()
+    }
+  }, [wanted, item, ref])
+  return wanted ? url : null
+}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'same-origin', ...init })
@@ -527,8 +584,11 @@ function Tile({
   // Only what can go into My media can be selected: downloaded photos and videos.
   const selectable = isImportable(item)
   const classes = ['tile', item.state !== 'ready' && 'unready', checked && 'checked', selecting && !selectable && 'unselectable']
+  const ref = useRef<HTMLButtonElement>(null)
+  const rendered = useVideoThumbnail(item, ref)
   return (
     <button
+      ref={ref}
       className={classes.filter(Boolean).join(' ')}
       onClick={onOpen}
       title={`${from}${where} · ${new Date(item.sentAt).toLocaleString()}${selecting && !selectable ? ' · can’t be added to My media' : ''}`}
@@ -543,6 +603,8 @@ function Tile({
       {item.importedAs && <span className="badge imported" title="In My media">✓ My media</span>}
       {item.hasThumbnail ? (
         <img src={whatsAppItemUrl(item, 'thumbnail')} alt="" loading="lazy" />
+      ) : rendered ? (
+        <img src={rendered} alt="" />
       ) : (
         <span className="placeholder">{item.kind === 'audio' ? (item.voice ? '🎤' : '♪') : item.kind === 'video' ? '▶' : '��'}</span>
       )}

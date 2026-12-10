@@ -49,6 +49,8 @@ export interface LinkState {
   watchedAt?: string
   /** Items the user asked to download again. */
   retry?: string[]
+  /** Videos the browser stored a thumbnail for, to be marked in the index. */
+  thumbnails?: string[]
   /**
    * Set by hand to ask the phone, once, for statuses older than the oldest one stored
    * (an on-demand history request). The run clears it when it sends the request.
