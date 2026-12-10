@@ -179,6 +179,20 @@ export async function downloadMedia(userId: string, itemId: string, info: MediaI
   }
 }
 
+/** What the encrypted file on WhatsApp's servers is, next to what the message says it should be. For diagnosing MAC mismatches. */
+export async function inspectEncrypted(content: MediaContent) {
+  const parts: Buffer[] = []
+  for await (const part of await plainStream(downloadUrl(content))) parts.push(part as Buffer)
+  const bytes = Buffer.concat(parts)
+  const expected = content.fileEncSha256?.length ? Buffer.from(content.fileEncSha256) : undefined
+  return {
+    bytes: bytes.length,
+    fileLength: Number(content.fileLength ?? 0),
+    encSha256Matches: expected ? createHash('sha256').update(bytes).digest().equals(expected) : 'not in message',
+    directPath: content.directPath?.split('?')[0],
+  }
+}
+
 const THUMBNAIL_EDGE = 480
 
 // Jimp decodes a photo into a full-size bitmap: a 12-megapixel photo takes some 250 MB

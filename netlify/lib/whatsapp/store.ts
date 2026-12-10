@@ -63,6 +63,10 @@ export interface StoredMessage {
   message: string
   attempts: number
   error?: string
+  /** The phone uploaded the file again; `message` points at the new copy. */
+  reuploaded?: boolean
+  /** Runs that asked the phone for a re-upload and got no answer. */
+  unanswered?: number
 }
 
 export const monthOf = (sentAt: string) => sentAt.slice(0, 7)

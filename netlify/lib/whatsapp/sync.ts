@@ -1,9 +1,12 @@
 import makeWASocket, {
   Browsers,
+  decryptMediaRetryData,
   DisconnectReason,
   downloadHistory,
+  encryptMediaRetryRequest,
   fetchLatestWaWebVersion,
   getHistoryMsg,
+  getUrlFromDirectPath,
 
   isJidStatusBroadcast,
   isLidUser,
@@ -19,7 +22,7 @@ import { inflateSync } from 'node:zlib'
 import QRCode from 'qrcode'
 import { STATUS_LIFETIME_MS, type WhatsAppChat, type WhatsAppItem } from '../../../shared/whatsapp'
 import { blobAuthState, isPaired } from './auth'
-import { decodeMessage, downloadMedia, encodeMessage, mediaOf, MediaGoneError, readStored, storeThumbnail } from './media'
+import { decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail } from './media'
 import {
   deleteEverything,
   eachLimited,
@@ -65,8 +68,18 @@ const PAIRING_TIMEOUT_MS = 5 * 60 * 1000
 const INDEX_FLUSH_MS = 3000
 const MAX_ATTEMPTS = 3
 const PARALLEL_DOWNLOADS = 3
-/** Baileys waits for the phone's answer to a re-upload request forever; an offline phone never answers. Counts as gone. */
-const REUPLOAD_TIMEOUT_MS = 30_000
+/**
+ * Re-upload requests waiting for the phone's answer at once. Answers come back in
+ * under a second when the phone has the file, but a phone given hundreds at once
+ * falls behind.
+ */
+const MAX_REUPLOADS = 10
+/** A request the phone hasn't answered by then is presumed lost and counts as unanswered. */
+const REUPLOAD_ANSWER_MS = 2 * 60 * 1000
+/** Unanswered requests, over this many runs, before the item is given up as unavailable. */
+const MAX_UNANSWERED = 3
+/** A request open for less than this when its run ends doesn't count as unanswered. */
+const UNANSWERED_AFTER_MS = 30_000
 /** Functions have 1 GB; above this, a run logs its memory use. */
 const HIGH_MEMORY_BYTES = 700 * 1024 * 1024
 
@@ -342,6 +355,9 @@ export async function run(options: RunOptions): Promise<void> {
       void addMessages(messages)
       for (const message of messages) void addStatusHistory(message).catch((e) => log(userId, 'reading status history failed', e))
     })
+    ev.on('messages.media-update', (updates) => {
+      for (const update of updates) void onReupload(update).catch((e) => log(userId, 'handling a re-upload failed', e))
+    })
     ev.on('messages.update', (updates) => {
       for (const { key, update } of updates) {
         // A status deleted by whoever posted it: keep the copy, but mark it.
@@ -381,6 +397,10 @@ export async function run(options: RunOptions): Promise<void> {
     const id = await itemIdFor(key.remoteJid, !!key.fromMe, key.id, key.participant)
     const sentAt = new Date(sentMs).toISOString()
     if (index.get(id, sentAt)) return
+    // History sync puts a group message's sender next to the key rather than in it. The
+    // phone needs it to find the message when asked for a re-upload. Filled in after the
+    // id is made, so the id stays what it has always been.
+    if (!key.participant && message.participant && !key.fromMe) key.participant = message.participant
 
     // Newer chats address people by LID; the phone-number JID, where WhatsApp gives it,
     // is what contact names are known by.
@@ -451,34 +471,110 @@ export async function run(options: RunOptions): Promise<void> {
     log(userId, `status history: asked the phone for statuses before ${oldest.sentAt} (request ${requestId})`)
   }
 
+  // Re-upload requests: WhatsApp no longer has the file, so the phone is asked to upload
+  // it again. The phone answers with a notification, matched here by message id; until
+  // then the item waits and the downloads go on with others.
+  const reuploads = new Map<string, { id: string; message: WAMessage; stored: StoredMessage; askedAt: number }>()
+  const reuploadQueue: string[] = []
+
+  const askForReupload = async (id: string, message: WAMessage, stored: StoredMessage) => {
+    const key = message.key!
+    const mediaKey = mediaOf(message.message)!.content.mediaKey!
+    reuploads.set(key.id!, { id, message, stored, askedAt: Date.now() })
+    log(userId, `asking the phone to re-upload ${id}`)
+    try {
+      await sock!.sendNode(encryptMediaRetryRequest(key, mediaKey, sock!.authState.creds.me!.id))
+    } catch (e) {
+      reuploads.delete(key.id!)
+      throw e
+    }
+  }
+
+  const onReupload = async ({ key, media, error }: { key: { id?: string | null }; media?: { ciphertext: Uint8Array; iv: Uint8Array }; error?: Error }) => {
+    const request = key.id ? reuploads.get(key.id) : undefined
+    if (!request) return
+    reuploads.delete(key.id!)
+    lastNews = Date.now()
+    const { id, message, stored } = request
+    const content = mediaOf(message.message)!.content
+    try {
+      if (error) throw error
+      if (!media) throw new Error('Empty answer')
+      const answer = decryptMediaRetryData(media, content.mediaKey!, key.id!)
+      if (answer.result !== proto.MediaRetryNotification.ResultType.SUCCESS) {
+        throw new MediaGoneError(`The phone doesn't have it (${proto.MediaRetryNotification.ResultType[answer.result!] ?? answer.result})`)
+      }
+      if (!answer.directPath) throw new Error('The phone answered without a location')
+      log(userId, `the phone re-uploaded ${id} after ${Math.round((Date.now() - request.askedAt) / 1000)} s`)
+      content.directPath = answer.directPath
+      content.url = getUrlFromDirectPath(answer.directPath)
+      await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message), reuploaded: true, unanswered: 0 })
+      // Straight to the front: the new location is fresh.
+      const item = index.get(id)
+      if (item) index.put({ ...item, state: 'pending' })
+      index.enqueue(id, true)
+    } catch (e) {
+      await giveUp(id, stored, e)
+    }
+  }
+
+  /** Records a failed download; the item is retried until it is clearly gone or out of attempts. */
+  const giveUp = async (id: string, stored: StoredMessage, e: unknown) => {
+    const item = index.get(id)
+    if (!item) return
+    const attempts = stored.attempts + 1
+    const gone = e instanceof MediaGoneError || (e as StatusError)?.output?.statusCode === 404
+    log(userId, `download of ${id} failed (attempt ${attempts})`, (e as Error)?.message)
+    await messageStore().setJSON(messageKey(userId, id), { ...stored, attempts, error: (e as Error)?.message })
+    if (gone || attempts >= MAX_ATTEMPTS) {
+      const info = mediaOf(decodeMessage(stored.message).message)
+      const hasThumbnail = info ? await storeThumbnail(userId, id, info).catch(() => false) : item.hasThumbnail
+      index.put({ ...item, state: gone ? 'unavailable' : 'failed', hasThumbnail })
+    } else {
+      index.enqueue(id)
+    }
+  }
+
+  // Requests the phone hasn't answered in time. Answers can't be awaited across runs, so
+  // a later run asks again; after MAX_UNANSWERED runs the item counts as unavailable.
+  const expireReuploads = async (now: number, all = false) => {
+    for (const [messageId, request] of reuploads) {
+      if (!all && now - request.askedAt < REUPLOAD_ANSWER_MS) continue
+      reuploads.delete(messageId)
+      // One asked just before the run ended hasn't had its chance; the next run asks again.
+      if (now - request.askedAt < UNANSWERED_AFTER_MS) continue
+      const unanswered = (request.stored.unanswered ?? 0) + 1
+      const stored = { ...request.stored, unanswered, error: 'The phone did not answer' }
+      if (unanswered >= MAX_UNANSWERED) await giveUp(request.id, { ...stored, attempts: MAX_ATTEMPTS }, new MediaGoneError(`The phone did not answer ${unanswered} times`))
+      else await messageStore().setJSON(messageKey(userId, request.id), stored)
+      // Still pending: the next run asks again.
+    }
+  }
+
   // Downloads media from the queue, PARALLEL_DOWNLOADS at a time.
   const downloadOne = async (id: string) => {
     const item = index.get(id)
     if (!item || (item.state !== 'pending' && item.state !== 'failed')) return
     const stored = (await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage | null
     if (!stored) return index.put({ ...item, state: 'failed' })
-    let message = decodeMessage(stored.message)
-    let info = mediaOf(message.message)
+    const message = decodeMessage(stored.message)
+    if (message.key && !message.key.participant && message.participant && !message.key.fromMe) message.key.participant = message.participant
+    const info = mediaOf(message.message)
     if (!info) return index.put({ ...item, state: 'failed' })
 
-    const attempt = async () => {
-      await deletePrefix(waDataStore(), waDataPrefix(userId, id))
-      return downloadMedia(userId, id, info!)
-    }
     try {
+      await deletePrefix(waDataStore(), waDataPrefix(userId, id))
       let result
       try {
-        result = await attempt()
+        result = await downloadMedia(userId, id, info)
       } catch (e) {
         // The phone's answer is encrypted with the media key, so media without one
-        // (Channels, view-once media already viewed) can't be asked for again.
-        if (!(e instanceof MediaGoneError) || !sock || !info!.content.mediaKey) throw e
-        // Gone from WhatsApp's servers: ask the phone to upload it again.
-        log(userId, `asking the phone to re-upload ${id}`)
-        message = await withTimeout(sock.updateMediaMessage(message), REUPLOAD_TIMEOUT_MS, () => new MediaGoneError('The phone did not answer'))
-        info = mediaOf(message.message)!
-        await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message) })
-        result = await attempt()
+        // (Channels, view-once media already viewed) can't be asked for again. A file
+        // the phone uploaded just now that is gone again won't come back by asking.
+        if (!(e instanceof MediaGoneError) || !sock || !info.content.mediaKey || stored.reuploaded) throw e
+        // Asked when there's room; the item stays pending meanwhile.
+        if (reuploads.size >= MAX_REUPLOADS) return void reuploadQueue.push(id)
+        return await askForReupload(id, message, stored)
       }
       if (!result) {
         await deletePrefix(waDataStore(), waDataPrefix(userId, id))
@@ -496,22 +592,18 @@ export async function run(options: RunOptions): Promise<void> {
         cut: result.cut,
       })
     } catch (e) {
-      const attempts = stored.attempts + 1
-      const gone = e instanceof MediaGoneError || (e as StatusError)?.output?.statusCode === 404
-      log(userId, `download of ${id} failed (attempt ${attempts})`, (e as Error)?.message)
-      await messageStore().setJSON(messageKey(userId, id), { ...stored, attempts, error: (e as Error)?.message })
-      if (gone || attempts >= MAX_ATTEMPTS) {
-        const hasThumbnail = await storeThumbnail(userId, id, info).catch(() => false)
-        index.put({ ...item, state: gone ? 'unavailable' : 'failed', hasThumbnail })
-      } else {
-        index.enqueue(id)
+      if (stored.reuploaded && /MAC/.test((e as Error)?.message ?? '')) {
+        // Why a file the phone just uploaded doesn't match its key isn't known yet.
+        log(userId, `re-uploaded ${id} fails its MAC check`, { kind: item.kind, ...(await inspectEncrypted(info.content).catch((e) => ({ error: String(e) }))) })
       }
+      await giveUp(id, stored, e)
     }
   }
 
   const downloader = async () => {
     while (!done.signal.aborted) {
-      const id = closed ? undefined : index.dequeue()
+      // Items waiting for room to ask the phone go first once there is some.
+      const id = closed ? undefined : (reuploads.size < MAX_REUPLOADS && reuploadQueue.shift()) || index.dequeue()
       if (!id) {
         await sleep(1000, done.signal)
         continue
@@ -563,6 +655,8 @@ export async function run(options: RunOptions): Promise<void> {
             await messageStore().setJSON(messageKey(userId, id), {
               ...((await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage),
               attempts: 0,
+              reuploaded: undefined,
+              unanswered: undefined,
             })
             index.put({ ...item, state: 'pending' })
             index.enqueue(id, true)
@@ -572,10 +666,11 @@ export async function run(options: RunOptions): Promise<void> {
           const item = index.get(id)
           if (item && item.state === 'ready' && !item.hasThumbnail) index.put({ ...item, hasThumbnail: true })
         }
+        await expireReuploads(now)
         const watched = state?.watchedAt ? now - Date.parse(state.watchedAt) < WATCH_GRACE_MS : false
         const quiet = now - lastNews > QUIET_MS
         if (pairing && state?.phase === 'pairing' && now - started > PAIRING_TIMEOUT_MS) return finish('pairing timed out')
-        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && !watched) return finish('nothing left to do')
+        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && reuploads.size === 0 && reuploadQueue.length === 0 && !watched) return finish('nothing left to do')
       }
       if (now - started > RUN_BUDGET_MS) return finish('time budget reached')
     }
@@ -617,6 +712,8 @@ export async function run(options: RunOptions): Promise<void> {
     await Promise.all([connection(), keeper(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
   } finally {
     await adding
+    // Unanswered requests are asked again by the next run.
+    await expireReuploads(Date.now(), true).catch((e) => log(userId, 'recording unanswered re-uploads failed', e))
     const { state } = await getState(userId)
     if (state.phase === 'unlinking' && state.runId === runId) {
       // Still connected, so the device can be logged out right here.
@@ -701,14 +798,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       resolve()
     }, { once: true })
   })
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, error: () => Error): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(error()), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 /** Fresh id for a run. */
