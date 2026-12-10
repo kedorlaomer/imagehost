@@ -65,6 +65,8 @@ export interface StoredMessage {
   error?: string
   /** The phone uploaded the file again; `message` points at the new copy. */
   reuploaded?: boolean
+  /** Base64 key the phone sent with its re-upload; the new copy is encrypted under it. */
+  reuploadKey?: string
   /** Runs that asked the phone for a re-upload and got no answer. */
   unanswered?: number
 }

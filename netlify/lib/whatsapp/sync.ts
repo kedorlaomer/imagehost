@@ -22,7 +22,7 @@ import { inflateSync } from 'node:zlib'
 import QRCode from 'qrcode'
 import { STATUS_LIFETIME_MS, type WhatsAppChat, type WhatsAppItem } from '../../../shared/whatsapp'
 import { blobAuthState, isPaired } from './auth'
-import { decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail } from './media'
+import { decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
 import {
   deleteEverything,
   eachLimited,
@@ -505,10 +505,12 @@ export async function run(options: RunOptions): Promise<void> {
         throw new MediaGoneError(`The phone doesn't have it (${proto.MediaRetryNotification.ResultType[answer.result!] ?? answer.result})`)
       }
       if (!answer.directPath) throw new Error('The phone answered without a location')
-      log(userId, `the phone re-uploaded ${id} after ${Math.round((Date.now() - request.askedAt) / 1000)} s`)
+      // The phone encrypts the new copy under a new key, which comes with the answer.
+      const newKey = answer.messageSecret?.length ? Buffer.from(answer.messageSecret).toString('base64') : undefined
+      log(userId, `the phone re-uploaded ${id} after ${Math.round((Date.now() - request.askedAt) / 1000)} s${newKey ? ' with a new key' : ''}`)
       content.directPath = answer.directPath
       content.url = getUrlFromDirectPath(answer.directPath)
-      await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message), reuploaded: true, unanswered: 0 })
+      await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message), reuploaded: true, reuploadKey: newKey, unanswered: 0 })
       // Straight to the front: the new location is fresh.
       const item = index.get(id)
       if (item) index.put({ ...item, state: 'pending' })
@@ -551,6 +553,24 @@ export async function run(options: RunOptions): Promise<void> {
     }
   }
 
+  /**
+   * Downloads an item, from the phone's re-uploaded copy if there is one. That copy is
+   * under the key the phone sent with it; the message's own key is tried as well, since
+   * which one applies has only been seen, not documented.
+   */
+  const downloadReuploaded = async (id: string, info: MediaInfo, stored: StoredMessage) => {
+    if (!stored.reuploadKey) return downloadMedia(userId, id, info)
+    const withNewKey = { ...info, content: { ...info.content, mediaKey: Buffer.from(stored.reuploadKey, 'base64') } }
+    try {
+      return await downloadMedia(userId, id, withNewKey)
+    } catch (e) {
+      if (!/MAC/.test((e as Error)?.message ?? '')) throw e
+      log(userId, `re-uploaded ${id} doesn't open with the new key; trying the message's own`)
+      await deletePrefix(waDataStore(), waDataPrefix(userId, id))
+      return downloadMedia(userId, id, info)
+    }
+  }
+
   // Downloads media from the queue, PARALLEL_DOWNLOADS at a time.
   const downloadOne = async (id: string) => {
     const item = index.get(id)
@@ -566,7 +586,7 @@ export async function run(options: RunOptions): Promise<void> {
       await deletePrefix(waDataStore(), waDataPrefix(userId, id))
       let result
       try {
-        result = await downloadMedia(userId, id, info)
+        result = await downloadReuploaded(id, info, stored)
       } catch (e) {
         // The phone's answer is encrypted with the media key, so media without one
         // (Channels, view-once media already viewed) can't be asked for again. A file
