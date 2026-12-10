@@ -14,6 +14,8 @@ export type WhatsAppItemState =
   /** Known, not downloaded yet. */
   | 'pending'
   | 'ready'
+  /** Gone from WhatsApp's servers; the phone has been asked to upload it again and hasn't answered yet. */
+  | 'waiting'
   /** Gone from WhatsApp's servers and the phone could not upload it again. */
   | 'unavailable'
   /** Over 200 MB and not a video that could be cut. */
@@ -50,7 +52,26 @@ export interface WhatsAppItem {
   cut?: { originalSize: number; originalDuration: number }
   /** Gallery media id, once imported. Only in listings. */
   importedAs?: string
+  /** Why it isn't downloaded, for unavailable and failed items. */
+  reason?: WhatsAppFailure
+  /** Waiting items: when the phone was first asked. It is asked hourly for a week. */
+  waitingSince?: string
 }
+
+export type WhatsAppFailure =
+  /** The phone answered that it no longer has the file. */
+  | 'not-on-phone'
+  /** The phone was asked for a week and never answered. */
+  | 'no-answer'
+  /** View-once media, which WhatsApp doesn't give linked devices. */
+  | 'view-once'
+  /** WhatsApp sent no key or location for it. */
+  | 'no-key'
+  /** Something else; see the stored error. */
+  | 'error'
+
+/** How long the phone is asked for a re-upload before an item counts as unavailable. */
+export const WAITING_LIMIT_MS = 7 * 24 * 60 * 60 * 1000
 
 /** URL of an item's file, thumbnail or action. The month locates it in the index. */
 export const whatsAppItemUrl = (item: Pick<WhatsAppItem, 'id' | 'sentAt'>, part: 'content' | 'thumbnail' | 'video-thumbnail' | 'retry' | 'import') =>
@@ -61,6 +82,11 @@ export function isImportable(item: Pick<WhatsAppItem, 'state' | 'type' | 'kind' 
   if (item.state !== 'ready') return false
   if (item.kind === 'image') return (IMAGE_TYPES as readonly string[]).includes(item.type) && item.size <= MAX_IMAGE_BYTES
   return item.kind === 'video' && (VIDEO_TYPES as readonly string[]).includes(item.type)
+}
+
+/** Whether asking again could help: not for view-once media or media WhatsApp gave no key for. */
+export function isRetryable(item: Pick<WhatsAppItem, 'state' | 'reason'>): boolean {
+  return (item.state === 'failed' || item.state === 'unavailable') && item.reason !== 'view-once' && item.reason !== 'no-key'
 }
 
 export type WhatsAppPhase =
@@ -86,6 +112,8 @@ export interface WhatsAppStatus {
   historyProgress?: number
   /** Files still to download. */
   pending: number
+  /** Files waiting for the phone to upload them again. */
+  waiting: number
   error?: string
 }
 

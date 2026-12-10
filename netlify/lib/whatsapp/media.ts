@@ -13,7 +13,7 @@ import {
 import { Jimp } from 'jimp'
 import { createHash } from 'node:crypto'
 import { CHUNK_SIZE, MAX_THUMBNAIL_BYTES } from '../../../shared/media'
-import { MAX_WHATSAPP_BYTES, type WhatsAppKind } from '../../../shared/whatsapp'
+import { MAX_WHATSAPP_BYTES, type WhatsAppFailure, type WhatsAppKind } from '../../../shared/whatsapp'
 import { cutBytes, planCut, type RangeReader } from './mp4cut'
 import { waChunkKey, waDataStore, waThumbnailKey } from './store'
 
@@ -43,14 +43,22 @@ export const encodeMessage = (message: WAMessage) => JSON.stringify(proto.WebMes
 export const decodeMessage = (text: string): WAMessage => proto.WebMessageInfo.fromObject(JSON.parse(text)) as WAMessage
 
 /** Thrown for media WhatsApp's servers no longer have. */
-export class MediaGoneError extends Error {}
+export class MediaGoneError extends Error {
+  constructor(
+    message: string,
+    /** What to tell the user. */
+    readonly reason: WhatsAppFailure = 'error',
+  ) {
+    super(message)
+  }
+}
 
 class TooLargeError extends Error {}
 
 function downloadUrl(content: MediaContent): string {
   if (content.directPath) return getUrlFromDirectPath(content.directPath)
   if (content.url && isWhatsAppMediaHost(new URL(content.url).hostname)) return content.url
-  throw new MediaGoneError('No download location')
+  throw new MediaGoneError('No download location', 'no-key')
 }
 
 function statusOf(e: unknown): number | undefined {
@@ -139,7 +147,7 @@ export interface Downloaded {
 export async function downloadMedia(userId: string, itemId: string, info: MediaInfo): Promise<Downloaded | null> {
   const { content, mediaType } = info
   const plain = !content.mediaKey
-  if (plain && !content.fileSha256?.length) throw new MediaGoneError('No media key')
+  if (plain && !content.fileSha256?.length) throw new MediaGoneError('No media key', 'no-key')
   const url = downloadUrl(content)
   const size = Number(content.fileLength ?? 0)
 

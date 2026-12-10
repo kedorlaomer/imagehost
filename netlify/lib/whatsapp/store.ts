@@ -51,6 +51,8 @@ export interface LinkState {
   retry?: string[]
   /** Videos the browser stored a thumbnail for, to be marked in the index. */
   thumbnails?: string[]
+  /** Items waiting for the phone; the hourly run connects while there are any. */
+  waiting?: number
   /**
    * Set by hand to ask the phone, once, for statuses older than the oldest one stored
    * (an on-demand history request). The run clears it when it sends the request.
@@ -67,8 +69,8 @@ export interface StoredMessage {
   reuploaded?: boolean
   /** Base64 key the phone sent with its re-upload; the new copy is encrypted under it. */
   reuploadKey?: string
-  /** Runs that asked the phone for a re-upload and got no answer. */
-  unanswered?: number
+  /** When the phone was last asked to re-upload it, while the item waits for an answer. */
+  askedAt?: string
 }
 
 export const monthOf = (sentAt: string) => sentAt.slice(0, 7)

@@ -38,6 +38,7 @@ export default async (req: Request) => {
     historyProgress:
       state.historyAt && Date.now() - Date.parse(state.historyAt) < HISTORY_STALE_MS ? state.historyProgress : undefined,
     pending: state.pending ?? 0,
+    waiting: state.waiting ?? 0,
     error: state.error,
   }
   return json(status)

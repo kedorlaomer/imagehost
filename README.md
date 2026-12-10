@@ -50,8 +50,11 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   for about two weeks. Nothing is received between runs; WhatsApp delivers it at the next.
   A lease in the user's state makes sure only one run per user is connected.
 - **History.** The full history is requested. Media no longer on WhatsApp's servers
-  is asked from the phone again (which needs the phone online); if that fails too, the
-  item shows as unavailable, with a "Try again" button.
+  is asked from the phone again. The item shows as waiting for the phone, which is asked
+  every hour for a week (an hourly function, `whatsapp-hourly`, connects the accounts with
+  items waiting) and at once whenever it shows it's online. What the phone doesn't have,
+  or doesn't answer for in a week, shows as unavailable with the reason and a "Try again"
+  button. View-once media isn't available to linked devices and isn't kept.
 - **Size limit.** Files are stored up to 200 MB. Larger MP4/QuickTime videos are cut
   at the last keyframe that fits, without re-encoding (`netlify/lib/whatsapp/mp4cut.ts`
   rewrites the sample tables and reads only the needed byte ranges from WhatsApp's CDN).

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import {
   isImportable,
+  isRetryable,
   jidLabel,
   whatsAppItemUrl,
   type WhatsAppChat,
@@ -264,10 +265,12 @@ function LinkBar({ status, onChange }: { status: WhatsAppStatus; onChange: () =>
     const parts = [syncing ? 'Syncing' : 'Connected']
     if (history) parts.push(`history ${status.historyProgress}%`)
     if (status.pending) parts.push(`${status.pending} file${status.pending === 1 ? '' : 's'} to download`)
+    if (status.waiting) parts.push(`${status.waiting} waiting for your phone`)
     activity = parts.join(' · ')
   } else {
     activity = status.lastSyncAt ? `Last synced ${ago(status.lastSyncAt)}` : 'Waiting for the first sync'
     if (status.pending) activity += ` · ${status.pending} file${status.pending === 1 ? '' : 's'} to download`
+    if (status.waiting) activity += ` · ${status.waiting} waiting for your phone`
   }
 
   return (
@@ -561,9 +564,34 @@ function Media({ running }: { running: boolean }) {
 
 const STATE_LABELS: Partial<Record<WhatsAppItem['state'], string>> = {
   pending: 'Downloading…',
+  waiting: 'Waiting for phone',
   unavailable: 'Unavailable',
   'too-large': 'Over 200 MB',
   failed: 'Failed',
+}
+
+/** The tile badge: view-once media gets its own, since it isn't unavailable as such. */
+const stateLabel = (item: WhatsAppItem) => (item.reason === 'view-once' ? 'View once' : STATE_LABELS[item.state])
+
+/** Why an item isn't here, for the viewer. */
+function whyMissing(item: WhatsAppItem): string | undefined {
+  if (item.state === 'waiting') {
+    const since = item.waitingSince ? ` since ${new Date(item.waitingSince).toLocaleString()}` : ''
+    return `No longer on WhatsApp’s servers. Your phone has been asked to upload it again${since}, and is asked every hour for a week, so keep it online.`
+  }
+  if (item.state !== 'unavailable' && item.state !== 'failed') return undefined
+  switch (item.reason) {
+    case 'view-once':
+      return 'View once: WhatsApp only shows this on your phone.'
+    case 'no-key':
+      return 'WhatsApp didn’t send what’s needed to download this.'
+    case 'not-on-phone':
+      return 'No longer on WhatsApp’s servers, and your phone doesn’t have it either.'
+    case 'no-answer':
+      return 'No longer on WhatsApp’s servers, and your phone didn’t answer for a week.'
+    default:
+      return item.state === 'unavailable' ? 'No longer on WhatsApp’s servers.' : 'The download failed.'
+  }
 }
 
 function Tile({
@@ -612,8 +640,8 @@ function Tile({
         {from}
         {where}
       </span>
-      {STATE_LABELS[item.state] ? (
-        <span className="badge state">{STATE_LABELS[item.state]}</span>
+      {stateLabel(item) ? (
+        <span className="badge state">{stateLabel(item)}</span>
       ) : (
         item.kind !== 'image' && (
           <span className="badge">
@@ -709,12 +737,14 @@ function Viewer({
           )}
           {item.state === 'pending' && <span className="muted">Not downloaded yet.</span>}
           {item.state === 'too-large' && <span className="muted">Over 200 MB and not a video that can be cut, so it wasn’t stored.</span>}
-          {(item.state === 'failed' || item.state === 'unavailable') && (
+          {whyMissing(item) && (
             <span>
-              {item.state === 'unavailable' ? 'No longer on WhatsApp’s servers.' : 'The download failed.'}{' '}
-              <button className="link" disabled={busy} onClick={retry}>
-                Try again
-              </button>
+              {whyMissing(item)}{' '}
+              {isRetryable(item) && (
+                <button className="link" disabled={busy} onClick={retry}>
+                  Try again
+                </button>
+              )}
             </span>
           )}
           {item.state === 'ready' && (
