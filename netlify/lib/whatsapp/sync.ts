@@ -65,6 +65,8 @@ const PAIRING_TIMEOUT_MS = 5 * 60 * 1000
 const INDEX_FLUSH_MS = 3000
 const MAX_ATTEMPTS = 3
 const PARALLEL_DOWNLOADS = 3
+/** Baileys waits for the phone's answer to a re-upload request forever; an offline phone never answers. Counts as gone. */
+const REUPLOAD_TIMEOUT_MS = 30_000
 /** Functions have 1 GB; above this, a run logs its memory use. */
 const HIGH_MEMORY_BYTES = 700 * 1024 * 1024
 
@@ -468,10 +470,12 @@ export async function run(options: RunOptions): Promise<void> {
       try {
         result = await attempt()
       } catch (e) {
-        if (!(e instanceof MediaGoneError) || !sock) throw e
+        // The phone's answer is encrypted with the media key, so media without one
+        // (Channels, view-once media already viewed) can't be asked for again.
+        if (!(e instanceof MediaGoneError) || !sock || !info!.content.mediaKey) throw e
         // Gone from WhatsApp's servers: ask the phone to upload it again.
         log(userId, `asking the phone to re-upload ${id}`)
-        message = await sock.updateMediaMessage(message)
+        message = await withTimeout(sock.updateMediaMessage(message), REUPLOAD_TIMEOUT_MS, () => new MediaGoneError('The phone did not answer'))
         info = mediaOf(message.message)!
         await messageStore().setJSON(messageKey(userId, id), { ...stored, message: encodeMessage(message) })
         result = await attempt()
@@ -692,6 +696,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       resolve()
     }, { once: true })
   })
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, error: () => Error): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(error()), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 /** Fresh id for a run. */

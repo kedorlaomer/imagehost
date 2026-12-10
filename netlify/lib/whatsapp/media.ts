@@ -1,6 +1,8 @@
 import {
+  DEFAULT_ORIGIN,
   downloadContentFromMessage,
   downloadEncryptedContent,
+  getHttpStream,
   getMediaKeys,
   getUrlFromDirectPath,
   isWhatsAppMediaHost,
@@ -9,6 +11,7 @@ import {
   type WAMessage,
 } from 'baileys'
 import { Jimp } from 'jimp'
+import { createHash } from 'node:crypto'
 import { CHUNK_SIZE } from '../../../shared/media'
 import { MAX_WHATSAPP_BYTES, type WhatsAppKind } from '../../../shared/whatsapp'
 import { cutBytes, planCut, type RangeReader } from './mp4cut'
@@ -55,10 +58,23 @@ function statusOf(e: unknown): number | undefined {
   return err?.output?.statusCode ?? err?.statusCode
 }
 
-/** Turns WhatsApp's "not here any more" answers into MediaGoneError. */
+/** Turns WhatsApp's "not here any more" answers into MediaGoneError. An expired download URL gets 403. */
 function gone(e: unknown): unknown {
   const status = statusOf(e)
-  return status === 404 || status === 410 ? new MediaGoneError(`WhatsApp answered ${status}`) : e
+  return status === 403 || status === 404 || status === 410 ? new MediaGoneError(`WhatsApp answered ${status}`) : e
+}
+
+/**
+ * Streams a file that isn't encrypted, or a byte range of it (end exclusive). Redirects
+ * may only lead to the same host or another WhatsApp media host, as in Baileys' own downloads.
+ */
+function plainStream(url: string, range?: { start: number; end: number }) {
+  const host = new URL(url).host
+  return getHttpStream(url, {
+    headers: { Origin: DEFAULT_ORIGIN, ...(range && { Range: `bytes=${range.start}-${range.end - 1}` }) },
+    isAllowedRedirect: (next) =>
+      next.protocol === 'https:' && !next.username && !next.password && (next.host === host || (!next.port && isWhatsAppMediaHost(next.hostname))),
+  })
 }
 
 /** Writes a stream of buffers as CHUNK_SIZE blobs. Returns the number of bytes written. */
@@ -91,8 +107,12 @@ function rangeReader(url: string, content: MediaContent, mediaType: MediaInfo['m
   return {
     size,
     async read(start, end) {
-      keys ??= await getMediaKeys(content.mediaKey!, mediaType)
-      const stream = await downloadEncryptedContent(url, keys, { startByte: start, endByte: end })
+      let stream
+      if (!content.mediaKey) stream = await plainStream(url, { start, end })
+      else {
+        keys ??= await getMediaKeys(content.mediaKey, mediaType)
+        stream = await downloadEncryptedContent(url, keys, { startByte: start, endByte: end })
+      }
       const parts: Buffer[] = []
       for await (const part of stream) parts.push(part as Buffer)
       const bytes = Buffer.concat(parts)
@@ -112,24 +132,33 @@ export interface Downloaded {
  * Downloads, decrypts and stores the media of a message. Files up to 200 MB are kept
  * whole; larger MP4 and QuickTime videos are cut at a keyframe to fit. Returns null for
  * anything else over the limit.
+ *
+ * Channel media isn't end-to-end encrypted: it comes without a media key, and the file
+ * on WhatsApp's servers is checked against its SHA-256 instead.
  */
 export async function downloadMedia(userId: string, itemId: string, info: MediaInfo): Promise<Downloaded | null> {
   const { content, mediaType } = info
-  if (!content.mediaKey) throw new MediaGoneError('No media key')
+  const plain = !content.mediaKey
+  if (plain && !content.fileSha256?.length) throw new MediaGoneError('No media key')
   const url = downloadUrl(content)
   const size = Number(content.fileLength ?? 0)
 
   // Without an announced size, download in full and give up past the limit.
   if (size <= MAX_WHATSAPP_BYTES || !size) {
     try {
-      const stream = await downloadContentFromMessage({ mediaKey: content.mediaKey, directPath: content.directPath, url: content.url }, mediaType)
+      const stream = plain
+        ? await plainStream(url)
+        : await downloadContentFromMessage({ mediaKey: content.mediaKey, directPath: content.directPath, url: content.url }, mediaType)
+      const hash = plain ? createHash('sha256') : undefined
       let total = 0
       const limited = (async function* () {
         for await (const part of stream) {
           total += part.length
           if (total > MAX_WHATSAPP_BYTES) throw new TooLargeError()
+          hash?.update(part)
           yield part as Buffer
         }
+        if (hash && !hash.digest().equals(Buffer.from(content.fileSha256!))) throw new Error('SHA-256 mismatch')
       })()
       return { size: await storeChunks(userId, itemId, limited) }
     } catch (e) {
