@@ -27,7 +27,7 @@ const send = (method: string, body?: unknown): RequestInit => ({ method, body: b
 
 /**
  * The label routes for one owner: the signed-in user's own, or (for admins) anyone's,
- * addressed by owner id. Admin responses carry no access tokens.
+ * addressed by owner id. Only the admin overview (`adminLabelApi.list`) carries access tokens.
  */
 function labelRoutes(owner?: string) {
   const base = owner ? `/api/admin/labels/${encodeURIComponent(owner)}` : '/api/labels'

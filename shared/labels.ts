@@ -54,10 +54,7 @@ export interface Label {
   album?: Publication
 }
 
-/** What admins see of a publication: everything but the token. */
-export type PublicationSummary = Omit<Publication, 'token'>
-
-/** What admins see of anyone's label. */
+/** What admins see of anyone's label on the All labels tab, tokens included. */
 export interface AdminLabel {
   id: string
   name: string
@@ -65,8 +62,8 @@ export interface AdminLabel {
   createdAt: string
   itemCount: number
   owner: MediaOwner
-  feed?: PublicationSummary
-  album?: PublicationSummary
+  feed?: Publication
+  album?: Publication
 }
 
 export interface CreateLabelRequest {

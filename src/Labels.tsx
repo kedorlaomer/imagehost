@@ -9,7 +9,6 @@ import {
   type Label,
   type Publication,
   type PublicationKind,
-  type PublicationSummary,
 } from '../shared/labels'
 import { ownerLabel } from '../shared/media'
 import { adminLabelApi, labelApi, useLabels } from './labelApi'
@@ -226,20 +225,18 @@ function PublicationStatus({
 }: {
   label: AdminLabel
   kind: PublicationKind
-  publication?: PublicationSummary
+  publication?: Publication
   onChange: (change: () => Promise<unknown>) => void
 }) {
   if (!publication) return <span className="muted">—</span>
-  // Admins never get the token, so only public publications can be opened from here.
-  const linkable = publication.access === 'public' && publication.enabled
   return (
     <span className="admin-publication">
-      {linkable ? (
+      {publication.enabled ? (
         <a href={publicationPath(kind, publication)} target="_blank" rel="noreferrer">
           {publication.title}
         </a>
       ) : (
-        <span title={publication.access === 'token' ? 'Needs the owner’s access token' : undefined}>{publication.title}</span>
+        <span>{publication.title}</span>
       )}
       <span className="muted">{publication.access === 'public' ? 'public' : 'token'}</span>
       {!publication.enabled && <span className="tag">off</span>}
@@ -256,7 +253,7 @@ function PublicationStatus({
   )
 }
 
-/** Admins: everyone's labels, with their feeds and albums. Tokens are never shown. */
+/** Admins: everyone's labels, with links to their feeds and albums. */
 export function AdminLabels() {
   const [labels, setLabels] = useState<AdminLabel[] | null>(null)
   const [error, setError] = useState<string>()

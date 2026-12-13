@@ -151,7 +151,7 @@ for (const [method, path] of [
 res = await as(root, 'GET', '/api/admin/labels')
 const seen = res.body.labels.find((l) => l.id === label.id)
 check(seen?.owner.id === aliceId && seen.itemCount === 2 && seen.album.id === album.id, 'admin sees the label, its owner and publications')
-check(!JSON.stringify(res.body).includes(albumToken), 'admin never sees access tokens')
+check(seen.album.token === albumToken, 'admin gets the access token, to link the album')
 res = await as(root, 'PUT', `/api/admin/labels/${aliceId}/${label.id}/publications/album`, { title: 'Hijacked' })
 check(res.status === 400, 'admin cannot change title or access')
 res = await as(root, 'PUT', `/api/admin/labels/${aliceId}/${label.id}/publications/album`, { enabled: false })

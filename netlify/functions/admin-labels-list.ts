@@ -12,7 +12,7 @@ export default async () => {
   const existing = new Map<string, Set<string>>()
   for (const ownerId of new Set(labels.map((l) => l.ownerId))) existing.set(ownerId, await existingMediaIds(ownerId))
 
-  // Admins manage labels but never get their access tokens.
+  // Tokens are included so that admins can open token feeds and albums from the overview.
   const result: AdminLabel[] = labels.map(({ ownerId, label }) => ({
     id: label.id,
     name: label.name,
@@ -20,8 +20,8 @@ export default async () => {
     createdAt: label.createdAt,
     itemCount: liveItems(label, existing.get(ownerId)!).length,
     owner: ownerOf(ownerId),
-    feed: label.feed && (({ token: _, ...rest }) => rest)(label.feed),
-    album: label.album && (({ token: _, ...rest }) => rest)(label.album),
+    feed: label.feed,
+    album: label.album,
   }))
   return json({ labels: result })
 }

@@ -26,8 +26,9 @@ Labels tab:
   100 items, with the file as enclosure, so labelling an old photo makes a new entry.
 - Deleting media takes it out of every feed and album at once. Deleting a label keeps
   its media and takes its feed and album offline.
-- Admins see everyone's labels on the All labels tab and can switch off or delete
-  any feed, album or label. They never see access tokens.
+- Admins see everyone's labels on the All labels tab, with links to their feeds and
+  albums (tokens included), and can switch off or delete any feed, album or label.
+  They can't change a publication's title, access or token.
 - Admins can also label anyone's media on the All media tab. Labels always belong to
   the uploader, so the admin picks from (or creates) the uploader's labels, one
   uploader at a time; anonymous uploads can't be labelled.
