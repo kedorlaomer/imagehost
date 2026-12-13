@@ -230,9 +230,18 @@ function PublicationStatus({
   onChange: (change: () => Promise<unknown>) => void
 }) {
   if (!publication) return <span className="muted">—</span>
+  // Admins never get the token, so only public publications can be opened from here.
+  const linkable = publication.access === 'public' && publication.enabled
   return (
     <span className="admin-publication">
-      {publication.access === 'public' ? 'public' : 'token'}
+      {linkable ? (
+        <a href={publicationPath(kind, publication)} target="_blank" rel="noreferrer">
+          {publication.title}
+        </a>
+      ) : (
+        <span title={publication.access === 'token' ? 'Needs the owner’s access token' : undefined}>{publication.title}</span>
+      )}
+      <span className="muted">{publication.access === 'public' ? 'public' : 'token'}</span>
       {!publication.enabled && <span className="tag">off</span>}
       <button className="link" onClick={() => onChange(() => adminLabelApi.setEnabled(label, kind, !publication.enabled))}>
         {publication.enabled ? 'Switch off' : 'Switch on'}
