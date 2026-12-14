@@ -58,6 +58,11 @@ export interface LinkState {
    * (an on-demand history request). The run clears it when it sends the request.
    */
   requestStatusHistory?: boolean
+  /**
+   * Items indexed before copies of the same media were recognized have been checked
+   * for being one, up to this version of the check.
+   */
+  copiesChecked?: number
 }
 
 export interface StoredMessage {
@@ -88,6 +93,25 @@ export async function itemIdFor(chat: string, fromMe: boolean, messageId: string
   const text = [chat, fromMe ? 1 : 0, messageId, participant ?? ''].join('\n')
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(digest).subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Item id of message `copiedId`, which a message in `chat` is another copy of. The copy
+ * comes from the same sender in the same chat, so its key is the same otherwise. Whether
+ * the sender of a group message went into the id depends on how the message arrived
+ * (see `addMessage`), so each of `participants` is tried against `known`, in order;
+ * without a match, the first is taken. A missing participant stands for none.
+ */
+export async function copiedItemIdFor(
+  chat: string,
+  fromMe: boolean,
+  copiedId: string,
+  participants: (string | null | undefined)[],
+  known: (id: string) => boolean,
+): Promise<string> {
+  const candidates = [...new Set(participants.map((p) => p || undefined))]
+  const ids = await Promise.all(candidates.map((p) => itemIdFor(chat, fromMe, copiedId, p)))
+  return ids.find(known) ?? ids[0]
 }
 
 export async function getState(userId: string): Promise<{ state: LinkState; etag?: string }> {

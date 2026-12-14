@@ -20,10 +20,20 @@ import makeWASocket, {
 import { randomBytes } from 'node:crypto'
 import { inflateSync } from 'node:zlib'
 import QRCode from 'qrcode'
-import { isRetryable, STATUS_LIFETIME_MS, WAITING_LIMIT_MS, type WhatsAppChat, type WhatsAppFailure, type WhatsAppItem } from '../../../shared/whatsapp'
-import { blobAuthState, isPaired } from './auth'
-import { decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
 import {
+  chooseCopy,
+  copyGroupOf,
+  isRetryable,
+  STATUS_LIFETIME_MS,
+  WAITING_LIMIT_MS,
+  type WhatsAppChat,
+  type WhatsAppFailure,
+  type WhatsAppItem,
+} from '../../../shared/whatsapp'
+import { blobAuthState, isPaired } from './auth'
+import { copyOf, decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
+import {
+  copiedItemIdFor,
   deleteEverything,
   eachLimited,
   getState,
@@ -83,6 +93,13 @@ const REASK_MS = 60 * 60 * 1000
 const ANSWER_GRACE_MS = 2 * 60 * 1000
 /** When the phone shows it's online, waiting items asked longer ago than this are asked again at once. */
 const REASK_ONLINE_MS = 5 * 60 * 1000
+/**
+ * Items indexed before copies of the same media were recognized are checked for being
+ * one, once per account. Raise this to check them again after the check changes.
+ */
+const COPY_CHECK_VERSION = 1
+/** Superseded copies whose files are deleted at a time. */
+const PURGE_BATCH = 16
 /** Functions have 1 GB; above this, a run logs its memory use. */
 const HIGH_MEMORY_BYTES = 700 * 1024 * 1024
 
@@ -119,6 +136,12 @@ class Index {
   /** Item ids whose media still needs downloading, oldest-known first. */
   readonly queue: string[] = []
   private queued = new Set<string>()
+  /** Ids of the other copies of an item's media, by the item id of the first copy. */
+  private copies = new Map<string, Set<string>>()
+  /** First copies of groups of copies that changed, so which copy to keep may now be told. */
+  readonly touched = new Set<string>()
+  /** Serializes flushes, so an older write of a shard never lands after a newer one. */
+  private flushing = Promise.resolve()
 
   constructor(private readonly userId: string) {}
 
@@ -131,15 +154,30 @@ class Index {
         this.shards.set(b.key.slice(b.key.lastIndexOf('/') + 1), new Map(items.map((i) => [i.id, i])))
       }),
     )
+    for (const item of this.all()) this.addCopy(item)
+    for (const group of this.copies.keys()) this.touched.add(group)
     this.names = await readIndexed(this.userId, 'names', {})
     // Newest first: the tab shows those first, and recent media is still on WhatsApp's servers.
     for (const item of [...this.all()].sort((a, b) => b.sentAt.localeCompare(a.sentAt))) {
-      if (item.state === 'pending') this.enqueue(item.id)
+      if (item.state === 'pending' && !item.supersededBy) this.enqueue(item.id)
     }
   }
 
+  private addCopy(item: WhatsAppItem): void {
+    if (!item.alternateOf) return
+    let ids = this.copies.get(item.alternateOf)
+    if (!ids) this.copies.set(item.alternateOf, (ids = new Set()))
+    ids.add(item.id)
+  }
+
+  /** Every copy of the item's media that is indexed, the item itself included. */
+  copiesOf(item: WhatsAppItem): WhatsAppItem[] {
+    const group = copyGroupOf(item)
+    return [group, ...(this.copies.get(group) ?? [])].flatMap((id) => this.get(id) ?? [])
+  }
+
   waiting(): WhatsAppItem[] {
-    return [...this.all()].filter((i) => i.state === 'waiting')
+    return [...this.all()].filter((i) => i.state === 'waiting' && !i.supersededBy)
   }
 
   *all(): Iterable<WhatsAppItem> {
@@ -158,7 +196,18 @@ class Index {
     const month = monthOf(item.sentAt)
     let shard = this.shards.get(month)
     if (!shard) this.shards.set(month, (shard = new Map()))
+    // What is known about copies stays: a download that started before it was known
+    // writes back the item as it was then, and being superseded is final.
+    const before = shard.get(item.id)
+    if (before) {
+      const { alternateOf, codec, supersededBy, filesDeleted } = before
+      item = { ...item, alternateOf: item.alternateOf ?? alternateOf, codec: item.codec ?? codec }
+      if (supersededBy) item = { ...item, supersededBy, filesDeleted: item.filesDeleted ?? filesDeleted }
+      if (item.filesDeleted) item = { ...item, hasThumbnail: false }
+    }
     shard.set(item.id, item)
+    this.addCopy(item)
+    if (item.alternateOf || this.copies.has(item.id)) this.touched.add(copyGroupOf(item))
     this.dirty.add(month)
   }
 
@@ -183,17 +232,23 @@ class Index {
 
   get pending(): number {
     let count = 0
-    for (const item of this.all()) if (item.state === 'pending') count++
+    for (const item of this.all()) if (item.state === 'pending' && !item.supersededBy) count++
     return count
   }
 
   get waitingCount(): number {
     let count = 0
-    for (const item of this.all()) if (item.state === 'waiting') count++
+    for (const item of this.all()) if (item.state === 'waiting' && !item.supersededBy) count++
     return count
   }
 
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
+    const next = this.flushing.then(() => this.write())
+    this.flushing = next.catch(() => {})
+    return next
+  }
+
+  private async write(): Promise<void> {
     const store = indexStore()
     const months = [...this.dirty]
     this.dirty.clear()
@@ -207,10 +262,13 @@ class Index {
 
   private chats(): WhatsAppChat[] {
     const chats = new Map<string, WhatsAppChat>()
+    // Copies of the same media count once.
+    const counted = new Set<string>()
     for (const item of this.all()) {
-      if (item.isStatus) continue
+      if (item.isStatus || item.supersededBy) continue
       const chat = chats.get(item.chat) ?? { jid: item.chat, name: '', count: 0, latest: item.sentAt }
-      chat.count++
+      if (!counted.has(copyGroupOf(item))) chat.count++
+      counted.add(copyGroupOf(item))
       if (item.sentAt > chat.latest) chat.latest = item.sentAt
       chats.set(item.chat, chat)
     }
@@ -414,6 +472,8 @@ export async function run(options: RunOptions): Promise<void> {
     const id = await itemIdFor(key.remoteJid, !!key.fromMe, key.id, key.participant)
     const sentAt = new Date(sentMs).toISOString()
     if (index.get(id, sentAt)) return
+    // The first copy came the same way, so its id was made with the same sender, or none.
+    const copy = await copyFor(message, id, [key.participant])
     // History sync puts a group message's sender next to the key rather than in it. The
     // phone needs it to find the message when asked for a re-upload. Filled in after the
     // id is made, so the id stays what it has always been.
@@ -443,6 +503,7 @@ export async function run(options: RunOptions): Promise<void> {
       duration: content.seconds ?? undefined,
       caption: content.caption ?? undefined,
       voice: info.voice || undefined,
+      ...copy,
     }
     // Claimed in the index first, so a duplicate in the same burst is skipped.
     index.put(item)
@@ -450,6 +511,95 @@ export async function run(options: RunOptions): Promise<void> {
     await messageStore().setJSON(messageKey(userId, id), stored)
     // Live messages go first: their media is the most likely to still be on the servers.
     index.enqueue(id, Date.now() - sentMs < STATUS_LIFETIME_MS)
+  }
+
+  /**
+   * What makes the message with item id `id` another copy of an earlier message's media,
+   * if it is one: that message's item id, made with the first of `participants` that
+   * gives an indexed item, and the copy's codec.
+   */
+  const copyFor = async (
+    message: WAMessage,
+    id: string,
+    participants: (string | null | undefined)[],
+  ): Promise<Pick<WhatsAppItem, 'alternateOf' | 'codec'>> => {
+    const copy = copyOf(message.message)
+    const { key } = message
+    if (!copy || !key?.remoteJid) return {}
+    const alternateOf = await copiedItemIdFor(key.remoteJid, !!key.fromMe, copy.messageId, participants, (i) => !!index.get(i))
+    return alternateOf === id ? {} : { alternateOf, codec: copy.codec }
+  }
+
+  // Items indexed before copies were recognized: each is read once and marked if it is a
+  // copy. Superseded copies are then settled like new ones, files deleted included.
+  const checkCopies = async () => {
+    const unchecked = [...index.all()].filter((item) => !item.alternateOf)
+    let found = 0
+    await eachLimited(unchecked, async (item) => {
+      const stored = (await messageStore().get(messageKey(userId, item.id), { type: 'json' })) as StoredMessage | null
+      if (!stored) return
+      // The stored key has the sender filled in even where the id was made without it.
+      const message = decodeMessage(stored.message)
+      const copy = await copyFor(message, item.id, [message.key?.participant, undefined])
+      if (!copy.alternateOf) return
+      // Re-read: a download may have changed the item meanwhile.
+      const current = index.get(item.id)
+      if (!current) return
+      index.put({ ...current, ...copy })
+      found++
+    })
+    log(userId, `copy check: ${found} of ${unchecked.length} item(s) are copies of another`)
+    await ifHolding(userId, runId, (s) => ({ ...s, copiesChecked: COPY_CHECK_VERSION }))
+  }
+
+  /** Items being downloaded right now. */
+  const downloading = new Set<string>()
+  /** Superseded items whose files are still to be deleted. */
+  const purgeQueue = [...index.all()].filter((item) => item.supersededBy && !item.filesDeleted).map((item) => item.id)
+
+  /**
+   * Keeps the best copy of the media `item` is a copy of, once that can be told, and
+   * supersedes the others: they are hidden, not downloaded, and their files deleted.
+   * Gallery copies made of them are the user's and stay. Returns the kept copy.
+   */
+  const settle = async (item: WhatsAppItem): Promise<WhatsAppItem | null> => {
+    const copies = index.copiesOf(item).filter((copy) => !copy.supersededBy)
+    if (copies.length < 2) return null
+    const kept = chooseCopy(copies)
+    if (!kept) return null
+    for (const copy of copies) {
+      if (copy.id === kept.id) continue
+      index.put({ ...copy, supersededBy: kept.id })
+      purgeQueue.push(copy.id)
+      log(userId, `${copy.id} is another copy of ${kept.id}, which is better; keeping only that`)
+    }
+    return kept
+  }
+
+  // Deletes the files of superseded items, but not while one is still being downloaded.
+  const purger = async () => {
+    while (!done.signal.aborted) {
+      const ids = purgeQueue.filter((id) => !downloading.has(id)).slice(0, PURGE_BATCH)
+      if (ids.length === 0) {
+        await sleep(1000, done.signal)
+        continue
+      }
+      for (const id of ids) purgeQueue.splice(purgeQueue.indexOf(id), 1)
+      await eachLimited(ids, async (id) => {
+        await deletePrefix(waDataStore(), waDataPrefix(userId, id))
+        const item = index.get(id)
+        if (item) index.put({ ...item, hasThumbnail: false, filesDeleted: true })
+      }).catch((e) => log(userId, 'deleting files of superseded copies failed', e))
+    }
+  }
+
+  const settleTouched = async () => {
+    const groups = [...index.touched]
+    index.touched.clear()
+    for (const group of groups) {
+      const item = index.get(group) ?? [...index.all()].find((i) => i.alternateOf === group)
+      if (item) await settle(item).catch((e) => log(userId, `settling the copies of ${group} failed`, e))
+    }
   }
 
   // Statuses come in history batches too, but Baileys drops a batch's `statusV3Messages`:
@@ -652,7 +802,22 @@ export async function run(options: RunOptions): Promise<void> {
   // Downloads media from the queue, PARALLEL_DOWNLOADS at a time.
   const downloadOne = async (id: string) => {
     const item = index.get(id)
-    if (!item || (item.state !== 'pending' && item.state !== 'failed')) return
+    if (!item || item.supersededBy || (item.state !== 'pending' && item.state !== 'failed')) return
+    // A better copy that is already here makes this one unneeded.
+    const kept = await settle(item)
+    if ((kept && kept.id !== id) || index.get(id)?.supersededBy) return
+    downloading.add(id)
+    try {
+      await download(item)
+    } finally {
+      downloading.delete(id)
+      // Superseded while downloading: its files were left alone until now.
+      if (index.get(id)?.supersededBy && !purgeQueue.includes(id)) purgeQueue.push(id)
+    }
+  }
+
+  const download = async (item: WhatsAppItem) => {
+    const { id } = item
     const stored = (await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage | null
     if (!stored) return index.put({ ...item, state: 'failed', reason: 'error' })
     const message = decodeMessage(stored.message)
@@ -724,6 +889,7 @@ export async function run(options: RunOptions): Promise<void> {
       const now = Date.now()
       if (now - lastFlush > INDEX_FLUSH_MS) {
         lastFlush = now
+        await settleTouched()
         await index.flush().catch((e) => log(userId, 'index flush failed', e))
       }
       if (now - lastRenew > LEASE_RENEW_MS) {
@@ -755,7 +921,7 @@ export async function run(options: RunOptions): Promise<void> {
         if (pairing && state?.phase === 'logged-out') return finish('pairing cancelled')
         for (const id of state?.retry ?? []) {
           const item = index.get(id)
-          if (!item || !isRetryable(item)) continue
+          if (!item || item.supersededBy || !isRetryable(item)) continue
           const stored = (await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage | null
           if (!stored) continue
           await messageStore().setJSON(messageKey(userId, id), {
@@ -781,7 +947,9 @@ export async function run(options: RunOptions): Promise<void> {
         // Requests just sent get a couple of minutes for their answers.
         // Only while some are still open: an answered request needs no grace.
         const answering = open.size > 0 && now - lastAsked < ANSWER_GRACE_MS
-        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && !answering && !watched) return finish('nothing left to do')
+        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && purgeQueue.length === 0 && !answering && !watched) {
+          return finish('nothing left to do')
+        }
       }
       if (now - started > RUN_BUDGET_MS) return finish('time budget reached')
     }
@@ -819,10 +987,16 @@ export async function run(options: RunOptions): Promise<void> {
     }
   }
 
+  // Needs no connection, only the index and the stored messages.
+  const checking = (initial.copiesChecked ?? 0) < COPY_CHECK_VERSION && !pairing
+    ? checkCopies().catch((e) => log(userId, 'copy check failed', e))
+    : Promise.resolve()
+
   try {
-    await Promise.all([connection(), keeper(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
+    await Promise.all([connection(), keeper(), purger(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
   } finally {
     await adding
+    await checking
     const { state } = await getState(userId)
     if (state.phase === 'unlinking' && state.runId === runId) {
       // Still connected, so the device can be logged out right here.
@@ -834,6 +1008,7 @@ export async function run(options: RunOptions): Promise<void> {
       sock?.end(undefined)
       await auth.flush().catch((e) => log(userId, 'final key flush failed', e))
       await auth.saveCreds().catch(() => {})
+      await settleTouched()
       await index.flush().catch((e) => log(userId, 'final index flush failed', e))
       if (!lost) await release(userId, runId, index.pending, index.waitingCount)
     }

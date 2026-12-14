@@ -56,6 +56,18 @@ export interface WhatsAppItem {
   reason?: WhatsAppFailure
   /** Waiting items: when the phone was first asked. It is asked hourly for a week. */
   waitingSince?: string
+  /**
+   * Set if the message is another copy of an earlier message's media (an HD or HEVC
+   * version, or the motion of a motion photo): that message's item id. The copies are
+   * one picture or video to the user, and only the best is kept.
+   */
+  alternateOf?: string
+  /** Copies sent in a newer codec than H.264 (HEVC or AV1 videos): which. */
+  codec?: 'hevc' | 'av1'
+  /** A better copy of the same media was kept instead: this one is hidden, and its files are deleted. */
+  supersededBy?: string
+  /** The files of a superseded copy are deleted. */
+  filesDeleted?: boolean
 }
 
 export type WhatsAppFailure =
@@ -72,6 +84,43 @@ export type WhatsAppFailure =
 
 /** How long the phone is asked for a re-upload before an item counts as unavailable. */
 export const WAITING_LIMIT_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Item id shared by every copy of the same media: that of the first message. */
+export const copyGroupOf = (item: Pick<WhatsAppItem, 'id' | 'alternateOf'>) => item.alternateOf ?? item.id
+
+/**
+ * Orders copies of the same media, best first: a complete file before one cut to fit,
+ * then more pixels, then H.264 before a newer codec not every browser plays, then more
+ * bytes. Of copies alike in all that, the first message's.
+ */
+export function compareCopies(a: WhatsAppItem, b: WhatsAppItem): number {
+  const pixels = (item: WhatsAppItem) => (item.width ?? 0) * (item.height ?? 0)
+  return (
+    Number(!!a.cut) - Number(!!b.cut) ||
+    pixels(b) - pixels(a) ||
+    Number(!!a.codec) - Number(!!b.codec) ||
+    b.size - a.size ||
+    Number(!!a.alternateOf) - Number(!!b.alternateOf)
+  )
+}
+
+/**
+ * The copy to keep, once that can be told: the best one that downloaded. Copies that
+ * failed don't count; while a better copy is still to download, it is too early (null).
+ */
+export function chooseCopy(copies: WhatsAppItem[]): WhatsAppItem | null {
+  for (const copy of [...copies].sort(compareCopies)) {
+    if (copy.state === 'ready') return copy
+    if (copy.state === 'pending' || copy.state === 'waiting') return null
+  }
+  return null
+}
+
+/** The copy to show while none is chosen yet: the best one that can be viewed, else the best. */
+export function shownCopy(copies: WhatsAppItem[]): WhatsAppItem {
+  const sorted = [...copies].sort(compareCopies)
+  return sorted.find((copy) => copy.state === 'ready') ?? sorted[0]
+}
 
 /** URL of an item's file, thumbnail or action. The month locates it in the index. */
 export const whatsAppItemUrl = (item: Pick<WhatsAppItem, 'id' | 'sentAt'>, part: 'content' | 'thumbnail' | 'video-thumbnail' | 'retry' | 'import') =>

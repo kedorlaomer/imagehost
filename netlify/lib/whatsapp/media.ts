@@ -38,6 +38,41 @@ export function mediaOf(message: proto.IMessage | null | undefined): MediaInfo |
   return null
 }
 
+const { AssociationType } = proto.MessageAssociation
+/** Associations that make a message another copy of its parent's media rather than media of its own. */
+const COPY_ASSOCIATIONS = new Set<number>([
+  AssociationType.HD_IMAGE_DUAL_UPLOAD,
+  AssociationType.HD_VIDEO_DUAL_UPLOAD,
+  AssociationType.HEVC_VIDEO_DUAL_UPLOAD,
+  AssociationType.AV1_VIDEO_DUAL_UPLOAD,
+  AssociationType.STREAMED_HD_VIDEO_DUAL_UPLOAD,
+  AssociationType.STREAMED_HEVC_VIDEO_DUAL_UPLOAD,
+  AssociationType.ORIGINAL_IMAGE_DUAL_UPLOAD,
+  AssociationType.ORIGINAL_VIDEO_DUAL_UPLOAD,
+  AssociationType.MOTION_PHOTO,
+])
+
+const VIDEO_CODECS: Partial<Record<number, 'hevc' | 'av1'>> = {
+  [AssociationType.HEVC_VIDEO_DUAL_UPLOAD]: 'hevc',
+  [AssociationType.STREAMED_HEVC_VIDEO_DUAL_UPLOAD]: 'hevc',
+  [AssociationType.AV1_VIDEO_DUAL_UPLOAD]: 'av1',
+}
+
+/**
+ * Which message this one is another copy of, if it is one. Phones send an HD or HEVC
+ * version, or the motion of a motion photo, as a message of its own right after the
+ * first, pointing back at it. Album items point at the album the same way, but are
+ * pictures of their own.
+ */
+export function copyOf(message: proto.IMessage | null | undefined): { messageId: string; codec?: 'hevc' | 'av1' } | undefined {
+  const association =
+    message?.messageContextInfo?.messageAssociation ?? normalizeMessageContent(message)?.messageContextInfo?.messageAssociation
+  const type = association?.associationType
+  const messageId = association?.parentMessageKey?.id
+  if (type == null || !COPY_ASSOCIATIONS.has(type) || !messageId) return undefined
+  return { messageId, codec: VIDEO_CODECS[type] }
+}
+
 // Protobuf's own JSON form: bytes as base64, 64-bit numbers as strings.
 export const encodeMessage = (message: WAMessage) => JSON.stringify(proto.WebMessageInfo.fromObject(message).toJSON())
 export const decodeMessage = (text: string): WAMessage => proto.WebMessageInfo.fromObject(JSON.parse(text)) as WAMessage
