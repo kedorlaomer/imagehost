@@ -121,7 +121,9 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
       const result = await run(() => api.items(id, { add: add.get(id), remove: remove.get(id) }))
       if (!result) return
     }
-    if (create && !(await run(() => api.create({ name: create, mediaIds })))) return
+    for (const name of create) {
+      if (!(await run(() => api.create({ name, mediaIds })))) return
+    }
     setLabelling(null)
     setChecked(new Set())
     setSelecting(false)

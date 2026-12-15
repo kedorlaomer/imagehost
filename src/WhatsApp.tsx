@@ -427,7 +427,7 @@ function Media({ running }: { running: boolean }) {
     setLabelError(undefined)
     // Taking labels off needs no copies; anything else labels every target.
     let mediaIds = new Map<string, string>()
-    if (create || [...add.values()].some((ids) => ids.length > 0)) {
+    if (create.length || [...add.values()].some((ids) => ids.length > 0)) {
       const result = await importItems(targets)
       // Labels are applied all or nothing, so the dialog stays open for another try.
       if (result.failed > 0) return
@@ -438,7 +438,9 @@ function Media({ running }: { running: boolean }) {
       const result = await run(() => labelApi.items(id, { add: real(add.get(id) ?? []), remove: remove.get(id) }))
       if (!result) return
     }
-    if (create && !(await run(() => labelApi.create({ name: create, mediaIds: targets.map((item) => mediaIds.get(item.id)!) })))) return
+    for (const name of create) {
+      if (!(await run(() => labelApi.create({ name, mediaIds: targets.map((item) => mediaIds.get(item.id)!) })))) return
+    }
     setLabelling(null)
     if (selecting) stopSelecting()
   }

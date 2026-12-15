@@ -533,27 +533,97 @@ textarea {
   margin: 0;
 }
 
+/* A column whose list takes the room left over, so the search field and the buttons
+   stay put. The backdrop is fitted to the visible area (see LabelPicker), so the
+   dialog shrinks when an on-screen keyboard opens. */
+.label-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86%, 44rem);
+  overflow: hidden;
+}
+
+.label-picker > input {
+  margin: 0;
+}
+
 .label-picker ul {
   list-style: none;
   padding: 0;
   margin: 0;
-  max-height: 40vh;
+  flex: 1 1 auto;
+  min-height: 6rem;
   overflow: auto;
-  display: grid;
-  gap: 0.15rem;
+  overscroll-behavior: contain;
 }
 
-.label-picker li label {
+.label-picker li label,
+.label-picker li button.create {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.25rem;
   padding: 0.25rem 0;
   cursor: pointer;
+  text-align: left;
+}
+
+.label-picker li .name {
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .label-picker li input {
   width: auto;
   margin: 0;
+}
+
+.label-picker li button.create {
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+}
+
+.label-picker li button.create span:first-child {
+  width: 1rem;
+  text-align: center;
+  font-weight: bold;
+}
+
+/* Finger-sized rows on touch screens. */
+@media (pointer: coarse) {
+  .label-picker li label,
+  .label-picker li button.create {
+    min-height: 2.75rem;
+  }
+
+  .label-picker li input {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .label-picker li + li {
+    border-top: 1px solid var(--line);
+  }
+}
+
+/* On a phone the picker is a sheet along the bottom edge, near the thumb. */
+@media (max-width: 36rem) {
+  .dialog-backdrop:has(> .label-picker) {
+    place-items: end stretch;
+  }
+
+  .label-picker {
+    width: 100%;
+    max-height: 92%;
+    border-radius: 12px 12px 0 0;
+    padding-bottom: max(1.2rem, env(safe-area-inset-bottom));
+  }
+
+  .label-picker .actions button {
+    flex: 1;
+  }
 }
 
 .dialog .actions {
