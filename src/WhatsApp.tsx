@@ -10,6 +10,7 @@ import {
   type WhatsAppPage,
   type WhatsAppStatus,
 } from '../shared/whatsapp'
+import { ChatPicker, chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges } from './LabelPicker'
 import { labelApi, useLabels } from './labelApi'
 import { videoPreviewOf } from './upload'
@@ -296,6 +297,7 @@ function Media({ running }: { running: boolean }) {
   const [items, setItems] = useState<WhatsAppItem[] | null>(null)
   const [names, setNames] = useState<Record<string, string>>({})
   const [chats, setChats] = useState<WhatsAppChat[]>([])
+  const [pickingChat, setPickingChat] = useState(false)
   const [total, setTotal] = useState(0)
   const [error, setError] = useState<string>()
   const [selected, setSelected] = useState<WhatsAppItem | null>(null)
@@ -347,6 +349,7 @@ function Media({ running }: { running: boolean }) {
     setSelected(item)
   }
 
+  const chatShown = chats.find((c) => c.jid === chat)
   const checkedItems = items?.filter((item) => checked.has(item.id)) ?? []
   const toImport = checkedItems.filter((item) => !item.importedAs)
 
@@ -475,14 +478,10 @@ function Media({ running }: { running: boolean }) {
               </button>
             </nav>
             {view === 'chats' && (
-              <select value={chat} onChange={(e) => setChat(e.target.value)} aria-label="Filter by chat">
-                <option value="">All chats</option>
-                {chats.map((c) => (
-                  <option key={c.jid} value={c.jid}>
-                    {c.name || jidLabel(c.jid, {})} ({c.count})
-                  </option>
-                ))}
-              </select>
+              <button className="secondary chat-filter" aria-haspopup="dialog" onClick={() => setPickingChat(true)}>
+                <span className="name">{chat ? (chatShown ? chatName(chatShown) : jidLabel(chat, names)) : 'All chats'}</span>
+                <span aria-hidden="true">▾</span>
+              </button>
             )}
             <select value={kind} onChange={(e) => setKind(e.target.value as '' | WhatsAppKind)} aria-label="Filter by kind">
               <option value="">Photos, videos and audio</option>
@@ -544,6 +543,18 @@ function Media({ running }: { running: boolean }) {
           onChange={update}
           labelNames={selected.importedAs ? labelsOf.get(selected.importedAs) : undefined}
           onLabel={labels ? () => setLabelling([selected]) : undefined}
+        />
+      )}
+
+      {pickingChat && (
+        <ChatPicker
+          chats={chats}
+          current={chat}
+          onPick={(jid) => {
+            setChat(jid)
+            setPickingChat(false)
+          }}
+          onClose={() => setPickingChat(false)}
         />
       )}
 

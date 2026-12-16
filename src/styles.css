@@ -534,20 +534,20 @@ textarea {
 }
 
 /* A column whose list takes the room left over, so the search field and the buttons
-   stay put. The backdrop is fitted to the visible area (see LabelPicker), so the
+   stay put. The backdrop is fitted to the visible area (see useVisibleArea), so the
    dialog shrinks when an on-screen keyboard opens. */
-.label-picker {
+.picker {
   display: flex;
   flex-direction: column;
   max-height: min(86%, 44rem);
   overflow: hidden;
 }
 
-.label-picker > input {
+.picker > input {
   margin: 0;
 }
 
-.label-picker ul {
+.picker ul {
   list-style: none;
   padding: 0;
   margin: 0;
@@ -557,8 +557,8 @@ textarea {
   overscroll-behavior: contain;
 }
 
-.label-picker li label,
-.label-picker li button.create {
+.picker li label,
+.picker li > button {
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -569,23 +569,28 @@ textarea {
   text-align: left;
 }
 
-.label-picker li .name {
+.picker li .name {
   flex: 1;
   overflow-wrap: anywhere;
 }
 
-.label-picker li input {
+.picker li input {
   width: auto;
   margin: 0;
 }
 
-.label-picker li button.create {
+.picker li > button {
   border-radius: 0;
   background: none;
+  color: inherit;
+}
+
+.picker li button.create {
   color: var(--accent);
 }
 
-.label-picker li button.create span:first-child {
+/* The mark column: + to create, ✓ for the chat shown. */
+.picker li > button span:first-child {
   width: 1rem;
   text-align: center;
   font-weight: bold;
@@ -593,35 +598,35 @@ textarea {
 
 /* Finger-sized rows on touch screens. */
 @media (pointer: coarse) {
-  .label-picker li label,
-  .label-picker li button.create {
+  .picker li label,
+  .picker li > button {
     min-height: 2.75rem;
   }
 
-  .label-picker li input {
+  .picker li input {
     width: 1.25rem;
     height: 1.25rem;
   }
 
-  .label-picker li + li {
+  .picker li + li {
     border-top: 1px solid var(--line);
   }
 }
 
 /* On a phone the picker is a sheet along the bottom edge, near the thumb. */
 @media (max-width: 36rem) {
-  .dialog-backdrop:has(> .label-picker) {
+  .dialog-backdrop:has(> .picker) {
     place-items: end stretch;
   }
 
-  .label-picker {
+  .picker {
     width: 100%;
     max-height: 92%;
     border-radius: 12px 12px 0 0;
     padding-bottom: max(1.2rem, env(safe-area-inset-bottom));
   }
 
-  .label-picker .actions button {
+  .picker .actions button {
     flex: 1;
   }
 }
@@ -873,6 +878,25 @@ textarea {
 .whatsapp .toolbar .tabs button.active {
   background: var(--tile);
   color: var(--fg);
+}
+
+/* Opens the chat picker; looks like the selects next to it. */
+.whatsapp .toolbar .chat-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 16rem;
+  padding: 0.5rem 0.6rem;
+}
+
+.whatsapp .toolbar .chat-filter .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker li > button .muted {
+  font-size: 0.85rem;
 }
 
 .tile.unready img {
