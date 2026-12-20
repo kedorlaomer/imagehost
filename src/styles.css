@@ -789,6 +789,13 @@ textarea {
   right: 0.5rem;
 }
 
+/* On a touch screen a swipe flips the media instead, and the arrows would sit on it. */
+@media (pointer: coarse) {
+  .lightbox .nav {
+    display: none;
+  }
+}
+
 /* WhatsApp */
 
 .whatsapp {

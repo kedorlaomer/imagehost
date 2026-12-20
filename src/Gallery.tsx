@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
 import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { Lightbox } from './Lightbox'
 import { labelApiFor, useLabels } from './labelApi'
 import { uploadFile, validate } from './upload'
 
@@ -193,6 +194,14 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
     })
   }
 
+  /** Which of the items on screen is open, for the lightbox to flip through. */
+  const openIndex = selected ? (visible?.findIndex((item) => itemKey(item) === itemKey(selected)) ?? -1) : -1
+
+  function step(delta: 1 | -1) {
+    const next = visible?.[openIndex + delta]
+    if (next) setSelected(next)
+  }
+
   function onDrop(e: DragEvent) {
     e.preventDefault()
     if (isAll) return
@@ -343,40 +352,43 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
       </ul>
 
       {selected && (
-        <div className="lightbox" role="dialog" aria-label={selected.name} onClick={() => setSelected(null)}>
-          <figure onClick={(e) => e.stopPropagation()}>
-            {selected.kind === 'image' ? (
-              <img src={`${itemUrl(selected)}/content`} alt={selected.name} />
-            ) : (
-              <video src={`${itemUrl(selected)}/content`} controls autoPlay playsInline />
-            )}
-            <figcaption>
-              <span>{selected.name}</span>
-              {selected.owner && <span>Uploaded by {ownerLabel(selected.owner)}</span>}
-              {canLabel && (
-                <span className="chips">
-                  {labelsOf.get(selected.id)?.map((name) => (
-                    <span key={name} className="chip">
-                      {name}
-                    </span>
-                  ))}
-                  <button className="link" disabled={!labels} onClick={() => setLabelling([selected.id])}>
-                    {labelsOf.has(selected.id) ? 'Edit labels' : 'Add label'}
-                  </button>
-                </span>
-              )}
-              <span className="muted">
-                {formatBytes(selected.size)}
-                {selected.width && selected.height ? ` · ${selected.width}×${selected.height}` : ''}
-                {' · '}
-                {new Date(selected.createdAt).toLocaleString()}
+        <Lightbox
+          label={selected.name}
+          index={openIndex}
+          total={visible?.length ?? 0}
+          onStep={step}
+          onClose={() => setSelected(null)}
+        >
+          {selected.kind === 'image' ? (
+            <img src={`${itemUrl(selected)}/content`} alt={selected.name} />
+          ) : (
+            <video key={selected.id} src={`${itemUrl(selected)}/content`} controls autoPlay playsInline />
+          )}
+          <figcaption>
+            <span>{selected.name}</span>
+            {selected.owner && <span>Uploaded by {ownerLabel(selected.owner)}</span>}
+            {canLabel && (
+              <span className="chips">
+                {labelsOf.get(selected.id)?.map((name) => (
+                  <span key={name} className="chip">
+                    {name}
+                  </span>
+                ))}
+                <button className="link" disabled={!labels} onClick={() => setLabelling([selected.id])}>
+                  {labelsOf.has(selected.id) ? 'Edit labels' : 'Add label'}
+                </button>
               </span>
-              <a href={`${itemUrl(selected)}/content`} target="_blank" rel="noreferrer">Open original</a>
-              <button className="link danger" onClick={() => remove([selected])}>Delete</button>
-            </figcaption>
-          </figure>
-          <button className="close" aria-label="Close" onClick={() => setSelected(null)}>×</button>
-        </div>
+            )}
+            <span className="muted">
+              {formatBytes(selected.size)}
+              {selected.width && selected.height ? ` · ${selected.width}×${selected.height}` : ''}
+              {' · '}
+              {new Date(selected.createdAt).toLocaleString()}
+            </span>
+            <a href={`${itemUrl(selected)}/content`} target="_blank" rel="noreferrer">Open original</a>
+            <button className="link danger" onClick={() => remove([selected])}>Delete</button>
+          </figcaption>
+        </Lightbox>
       )}
 
       {labelling && labels && (

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { publicMediaPath, type PublicAlbum, type PublicAlbumItem } from '../shared/labels'
+import { Lightbox } from './Lightbox'
 
 /** A published label as a photo album. Needs no account; the URL is the key. */
 export function Album({ id, token }: { id: string; token?: string }) {
@@ -20,17 +21,10 @@ export function Album({ id, token }: { id: string; token?: string }) {
       .catch((e: Error) => setError(e.message))
   }, [id, token])
 
-  // Arrow keys page through the album, Escape closes the item.
-  useEffect(() => {
-    if (open === null || !album) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(null)
-      if (e.key === 'ArrowRight') setOpen((i) => (i === null ? i : Math.min(i + 1, album.items.length - 1)))
-      if (e.key === 'ArrowLeft') setOpen((i) => (i === null ? i : Math.max(i - 1, 0)))
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, album])
+  // The lightbox flips through the album with the arrow keys; swipes and ‹ › come with it.
+  function step(delta: 1 | -1) {
+    setOpen((i) => (i === null ? i : Math.min(Math.max(i + delta, 0), album!.items.length - 1)))
+  }
 
   const src = (item: PublicAlbumItem, part: 'content' | 'thumbnail') => publicMediaPath(id, item.id, part, token)
 
@@ -64,37 +58,22 @@ export function Album({ id, token }: { id: string; token?: string }) {
       </ul>
 
       {current && open !== null && (
-        <div className="lightbox" role="dialog" aria-label={current.name} onClick={() => setOpen(null)}>
-          <figure onClick={(e) => e.stopPropagation()}>
-            {current.kind === 'image' ? (
-              <img src={src(current, 'content')} alt={current.name} />
-            ) : (
-              <video key={current.id} src={src(current, 'content')} controls autoPlay playsInline />
-            )}
-            <figcaption>
-              <span>{current.name}</span>
-              <span className="muted">
-                {open + 1} / {album.items.length}
-              </span>
-              <a href={src(current, 'content')} target="_blank" rel="noreferrer">
-                Open original
-              </a>
-            </figcaption>
-          </figure>
-          {open > 0 && (
-            <button className="nav prev" aria-label="Previous" onClick={(e) => (e.stopPropagation(), setOpen(open - 1))}>
-              ‹
-            </button>
+        <Lightbox label={current.name} index={open} total={album.items.length} onStep={step} onClose={() => setOpen(null)}>
+          {current.kind === 'image' ? (
+            <img src={src(current, 'content')} alt={current.name} />
+          ) : (
+            <video key={current.id} src={src(current, 'content')} controls autoPlay playsInline />
           )}
-          {open < album.items.length - 1 && (
-            <button className="nav next" aria-label="Next" onClick={(e) => (e.stopPropagation(), setOpen(open + 1))}>
-              ›
-            </button>
-          )}
-          <button className="close" aria-label="Close" onClick={() => setOpen(null)}>
-            ×
-          </button>
-        </div>
+          <figcaption>
+            <span>{current.name}</span>
+            <span className="muted">
+              {open + 1} / {album.items.length}
+            </span>
+            <a href={src(current, 'content')} target="_blank" rel="noreferrer">
+              Open original
+            </a>
+          </figcaption>
+        </Lightbox>
       )}
     </main>
   )

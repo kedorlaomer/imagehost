@@ -12,6 +12,7 @@ import {
 } from '../shared/whatsapp'
 import { ChatPicker, chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { Lightbox } from './Lightbox'
 import { labelApi, useLabels } from './labelApi'
 import { videoPreviewOf } from './upload'
 
@@ -349,6 +350,13 @@ function Media({ running }: { running: boolean }) {
     setSelected(item)
   }
 
+  /** Flips the open item to the next or the previous one on screen, for the lightbox. */
+  function step(delta: 1 | -1) {
+    if (!selected) return
+    const next = items?.[items.findIndex((i) => i.id === selected.id) + delta]
+    if (next) setSelected(next)
+  }
+
   const chatShown = chats.find((c) => c.jid === chat)
   const checkedItems = items?.filter((item) => checked.has(item.id)) ?? []
   const toImport = checkedItems.filter((item) => !item.importedAs)
@@ -539,6 +547,9 @@ function Media({ running }: { running: boolean }) {
         <Viewer
           item={selected}
           names={names}
+          index={items?.findIndex((i) => i.id === selected.id) ?? -1}
+          total={items?.length ?? 0}
+          onStep={step}
           onClose={() => setSelected(null)}
           onChange={update}
           labelNames={selected.importedAs ? labelsOf.get(selected.importedAs) : undefined}
@@ -670,6 +681,9 @@ function Tile({
 function Viewer({
   item,
   names,
+  index,
+  total,
+  onStep,
   onClose,
   onChange,
   labelNames,
@@ -677,6 +691,10 @@ function Viewer({
 }: {
   item: WhatsAppItem
   names: Record<string, string>
+  /** Which of the `total` items is open, for flipping through them. */
+  index: number
+  total: number
+  onStep: (delta: 1 | -1) => void
   onClose: () => void
   onChange: (item: WhatsAppItem) => void
   /** Labels of the item's copy in My media. */
@@ -717,80 +735,76 @@ function Viewer({
 
   const from = item.fromMe ? 'You' : jidLabel(item.sender ?? item.chat, names)
   return (
-    <div className="lightbox" role="dialog" aria-label="WhatsApp media" onClick={onClose}>
-      <figure onClick={(e) => e.stopPropagation()}>
-        {item.state === 'ready' ? (
-          item.kind === 'image' ? (
-            <img src={content} alt={item.caption ?? ''} />
-          ) : item.kind === 'video' ? (
-            <video src={content} controls autoPlay playsInline />
-          ) : (
-            <audio src={content} controls autoPlay />
-          )
-        ) : item.hasThumbnail ? (
-          <img src={whatsAppItemUrl(item, 'thumbnail')} alt="" className="preview" />
-        ) : null}
-        <figcaption>
-          <span>
-            {from}
-            {item.isStatus ? ' · status' : item.chat !== item.sender && !item.fromMe ? ` in ${jidLabel(item.chat, names)}` : item.fromMe ? ` to ${jidLabel(item.chat, names)}` : ''}
-          </span>
-          {item.caption && <span className="caption">{item.caption}</span>}
+    <Lightbox label="WhatsApp media" index={index} total={total} onStep={onStep} onClose={onClose}>
+      {item.state === 'ready' ? (
+        item.kind === 'image' ? (
+          <img src={content} alt={item.caption ?? ''} />
+        ) : item.kind === 'video' ? (
+          <video src={content} controls autoPlay playsInline />
+        ) : (
+          <audio src={content} controls autoPlay />
+        )
+      ) : item.hasThumbnail ? (
+        <img src={whatsAppItemUrl(item, 'thumbnail')} alt="" className="preview" />
+      ) : null}
+      <figcaption>
+        <span>
+          {from}
+          {item.isStatus ? ' · status' : item.chat !== item.sender && !item.fromMe ? ` in ${jidLabel(item.chat, names)}` : item.fromMe ? ` to ${jidLabel(item.chat, names)}` : ''}
+        </span>
+        {item.caption && <span className="caption">{item.caption}</span>}
+        <span className="muted">
+          {new Date(item.sentAt).toLocaleString()}
+          {item.size ? ` · ${formatBytes(item.size)}` : ''}
+          {item.width && item.height ? ` · ${item.width}×${item.height}` : ''}
+          {item.revoked ? ' · deleted by the sender' : ''}
+        </span>
+        {item.cut && (
           <span className="muted">
-            {new Date(item.sentAt).toLocaleString()}
-            {item.size ? ` · ${formatBytes(item.size)}` : ''}
-            {item.width && item.height ? ` · ${item.width}×${item.height}` : ''}
-            {item.revoked ? ' · deleted by the sender' : ''}
+            Cut to {formatDuration(item.duration ?? 0)} of {formatDuration(item.cut.originalDuration)} ({formatBytes(item.cut.originalSize)} in
+            full) to stay under 200 MB.
           </span>
-          {item.cut && (
-            <span className="muted">
-              Cut to {formatDuration(item.duration ?? 0)} of {formatDuration(item.cut.originalDuration)} ({formatBytes(item.cut.originalSize)} in
-              full) to stay under 200 MB.
-            </span>
-          )}
-          {item.state === 'pending' && <span className="muted">Not downloaded yet.</span>}
-          {item.state === 'too-large' && <span className="muted">Over 200 MB and not a video that can be cut, so it wasn’t stored.</span>}
-          {whyMissing(item) && (
-            <span>
-              {whyMissing(item)}{' '}
-              {isRetryable(item) && (
-                <button className="link" disabled={busy} onClick={retry}>
-                  Try again
-                </button>
-              )}
-            </span>
-          )}
-          {item.state === 'ready' && (
-            <a href={content} target="_blank" rel="noreferrer">
-              Open original
-            </a>
-          )}
-          {importable &&
-            (item.importedAs ? (
-              <span className="muted">In My media</span>
-            ) : (
-              <button className="link" disabled={busy} onClick={importIt}>
-                Add to My media
+        )}
+        {item.state === 'pending' && <span className="muted">Not downloaded yet.</span>}
+        {item.state === 'too-large' && <span className="muted">Over 200 MB and not a video that can be cut, so it wasn’t stored.</span>}
+        {whyMissing(item) && (
+          <span>
+            {whyMissing(item)}{' '}
+            {isRetryable(item) && (
+              <button className="link" disabled={busy} onClick={retry}>
+                Try again
               </button>
+            )}
+          </span>
+        )}
+        {item.state === 'ready' && (
+          <a href={content} target="_blank" rel="noreferrer">
+            Open original
+          </a>
+        )}
+        {importable &&
+          (item.importedAs ? (
+            <span className="muted">In My media</span>
+          ) : (
+            <button className="link" disabled={busy} onClick={importIt}>
+              Add to My media
+            </button>
+          ))}
+        {importable && (
+          <span className="chips">
+            {labelNames?.map((name) => (
+              <span key={name} className="chip">
+                {name}
+              </span>
             ))}
-          {importable && (
-            <span className="chips">
-              {labelNames?.map((name) => (
-                <span key={name} className="chip">
-                  {name}
-                </span>
-              ))}
-              <button className="link" disabled={busy || !onLabel} onClick={onLabel}>
-                {labelNames?.length ? 'Edit labels' : 'Add label'}
-              </button>
-            </span>
-          )}
-          {message && <span className="notice">{message}</span>}
-        </figcaption>
-      </figure>
-      <button className="close" aria-label="Close" onClick={onClose}>
-        ×
-      </button>
-    </div>
+            <button className="link" disabled={busy || !onLabel} onClick={onLabel}>
+              {labelNames?.length ? 'Edit labels' : 'Add label'}
+            </button>
+          </span>
+        )}
+        {message && <span className="notice">{message}</span>}
+      </figcaption>
+    </Lightbox>
   )
 }
+
