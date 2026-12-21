@@ -98,6 +98,13 @@ const REASK_ONLINE_MS = 5 * 60 * 1000
  * one, once per account. Raise this to check them again after the check changes.
  */
 const COPY_CHECK_VERSION = 1
+/**
+ * The names saved in the phone's address book are fetched again from a snapshot, once
+ * per account, because push names used to overwrite them. Raise this to fetch them again.
+ */
+const CONTACTS_SYNC_VERSION = 1
+/** The app state collection that holds the address book. */
+const CONTACTS_COLLECTION = 'critical_unblock_low'
 /** Superseded copies whose files are deleted at a time. */
 const PURGE_BATCH = 16
 /** Functions have 1 GB; above this, a run logs its memory use. */
@@ -123,15 +130,27 @@ function quietLogger(userId: string) {
   return logger
 }
 
-/** Display name of a JID from what Baileys told us about it. */
-function nameOf(contact: Partial<Contact>): string | undefined {
-  return contact.name || contact.verifiedName || contact.notify || undefined
+/**
+ * Where a display name comes from. The name the user saved in their address book (or a
+ * group's subject) wins over a business's verified name, which wins over the name people
+ * give themselves; a name never replaces one from a better source.
+ */
+const NAME_RANK = { push: 1, business: 2, saved: 3 } as const
+type NameSource = keyof typeof NAME_RANK
+
+/** Display name of a JID from what Baileys told us about it, and where it comes from. */
+function nameOf(contact: Partial<Contact>): [string | undefined, NameSource] {
+  if (contact.name) return [contact.name, 'saved']
+  if (contact.verifiedName) return [contact.verifiedName, 'business']
+  return [contact.notify, 'push']
 }
 
 class Index {
   private shards = new Map<string, Map<string, WhatsAppItem>>()
   private dirty = new Set<string>()
   names: Record<string, string> = {}
+  /** Where each name comes from. Names stored before this was kept count as push names. */
+  private nameSources: Record<string, NameSource> = {}
   private namesDirty = false
   /** Item ids whose media still needs downloading, oldest-known first. */
   readonly queue: string[] = []
@@ -156,7 +175,10 @@ class Index {
     )
     for (const item of this.all()) this.addCopy(item)
     for (const group of this.copies.keys()) this.touched.add(group)
-    this.names = await readIndexed(this.userId, 'names', {})
+    ;[this.names, this.nameSources] = await Promise.all([
+      readIndexed<Record<string, string>>(this.userId, 'names', {}),
+      readIndexed<Record<string, NameSource>>(this.userId, 'name-sources', {}),
+    ])
     // Newest first: the tab shows those first, and recent media is still on WhatsApp's servers.
     for (const item of [...this.all()].sort((a, b) => b.sentAt.localeCompare(a.sentAt))) {
       if (item.state === 'pending' && !item.supersededBy) this.enqueue(item.id)
@@ -224,10 +246,19 @@ class Index {
     return id
   }
 
-  setName(jid: string | null | undefined, name: string | null | undefined): void {
-    if (!jid || !name || this.names[jid] === name) return
+  setName(jid: string | null | undefined, name: string | null | undefined, source: NameSource): void {
+    if (!jid || !name) return
+    if (NAME_RANK[source] < NAME_RANK[this.nameSources[jid] ?? 'push']) return
+    if (this.names[jid] === name && this.nameSources[jid] === source) return
     this.names[jid] = name
+    this.nameSources[jid] = source
     this.namesDirty = true
+  }
+
+  /** Names a contact under each of its JIDs, since chats may address it by either. */
+  setContactName(contact: Partial<Contact>): void {
+    const [name, source] = nameOf(contact)
+    for (const jid of new Set([contact.id, contact.lid, contact.phoneNumber])) this.setName(jid, name, source)
   }
 
   get pending(): number {
@@ -256,7 +287,10 @@ class Index {
     if (months.length > 0) await store.setJSON(`${this.userId}/chats`, this.chats())
     if (this.namesDirty) {
       this.namesDirty = false
-      await store.setJSON(`${this.userId}/names`, this.names)
+      await Promise.all([
+        store.setJSON(`${this.userId}/names`, this.names),
+        store.setJSON(`${this.userId}/name-sources`, this.nameSources),
+      ])
     }
   }
 
@@ -397,6 +431,7 @@ export async function run(options: RunOptions): Promise<void> {
           log(userId, 'connected')
           void mapWaiting().catch((e) => log(userId, 'reading waiting items failed', e))
           void requestStatusHistory().catch((e) => log(userId, 'status history request failed', e))
+          void resyncContacts().catch((e) => log(userId, 'contact resync failed', e))
         }
         if (connection === 'close') {
           const reason = (lastDisconnect?.error as StatusError | undefined)?.output?.statusCode
@@ -410,18 +445,18 @@ export async function run(options: RunOptions): Promise<void> {
 
     ev.on('messaging-history.set', ({ messages, contacts, chats, progress }) => {
       lastNews = Date.now()
-      for (const c of contacts) index.setName(c.id, nameOf(c))
-      for (const c of chats as Chat[]) index.setName(c.id, c.name ?? undefined)
+      for (const c of contacts) index.setContactName(c)
+      for (const c of chats as Chat[]) index.setName(c.id, c.name, 'saved')
       void addMessages(messages)
       if (typeof progress === 'number') {
         void ifHolding(userId, runId, (s) => ({ ...s, historyProgress: progress, historyAt: new Date().toISOString() })).catch(() => {})
       }
     })
-    ev.on('contacts.upsert', (contacts) => contacts.forEach((c) => index.setName(c.id, nameOf(c))))
-    ev.on('contacts.update', (contacts) => contacts.forEach((c) => c.id && index.setName(c.id, nameOf(c))))
-    ev.on('chats.upsert', (chats) => chats.forEach((c) => index.setName(c.id, c.name ?? undefined)))
-    ev.on('groups.upsert', (groups) => groups.forEach((g) => index.setName(g.id, g.subject)))
-    ev.on('groups.update', (groups) => groups.forEach((g) => index.setName(g.id, g.subject)))
+    ev.on('contacts.upsert', (contacts) => contacts.forEach((c) => index.setContactName(c)))
+    ev.on('contacts.update', (contacts) => contacts.forEach((c) => index.setContactName(c)))
+    ev.on('chats.upsert', (chats) => chats.forEach((c) => index.setName(c.id, c.name, 'saved')))
+    ev.on('groups.upsert', (groups) => groups.forEach((g) => index.setName(g.id, g.subject, 'saved')))
+    ev.on('groups.update', (groups) => groups.forEach((g) => index.setName(g.id, g.subject, 'saved')))
     ev.on('messages.upsert', ({ messages, type }) => {
       lastNews = Date.now()
       // Something sent from the user's phone just now: it's online, so ask it again for
@@ -484,7 +519,7 @@ export async function run(options: RunOptions): Promise<void> {
     const chat = (isLidUser(key.remoteJid) && key.remoteJidAlt) || key.remoteJid
     const participant = key.participant ? (isLidUser(key.participant) && key.participantAlt) || key.participant : undefined
     const sender = key.fromMe ? undefined : (participant ?? chat)
-    if (sender && message.pushName) index.setName(sender, message.pushName)
+    if (sender && message.pushName) index.setName(sender, message.pushName, 'push')
     const content = info.content as proto.Message.IImageMessage & proto.Message.IVideoMessage
     const item: WhatsAppItem = {
       id,
@@ -622,6 +657,23 @@ export async function run(options: RunOptions): Promise<void> {
     const chats = history.conversations.map((c) => `${c.id?.split('@')[1]}:${c.messages?.length ?? 0}`)
     log(userId, `history batch ${type}: ${history.statusV3Messages.length} statuses, conversations ${chats.join(' ') || 'none'}`)
     await addMessages(history.statusV3Messages as WAMessage[])
+  }
+
+  // Baileys syncs app state incrementally after the first connect, so address book names
+  // the phone sent before they took precedence over push names are only had again from a
+  // snapshot. Forgetting the collection's version makes the next sync ask for one.
+  let contactsResynced = false
+  const resyncContacts = async () => {
+    if (contactsResynced || pairing || (initial.contactsSynced ?? 0) >= CONTACTS_SYNC_VERSION) return
+    contactsResynced = true
+    await auth.state.keys.set({ 'app-state-sync-version': { [CONTACTS_COLLECTION]: null } })
+    await sock!.resyncAppState([CONTACTS_COLLECTION], false)
+    // Failures are only logged by Baileys; a version means the snapshot came. Without one,
+    // the next sync asks for a snapshot by itself.
+    const { [CONTACTS_COLLECTION]: synced } = await auth.state.keys.get('app-state-sync-version', [CONTACTS_COLLECTION])
+    if (!synced?.version) return log(userId, 'contact resync: no snapshot received')
+    log(userId, `contact resync: address book at version ${synced.version}`)
+    await ifHolding(userId, runId, (s) => ({ ...s, contactsSynced: CONTACTS_SYNC_VERSION }))
   }
 
   // Asks the phone for statuses older than the oldest one stored, if the state asks for it.

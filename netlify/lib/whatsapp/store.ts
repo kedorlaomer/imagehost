@@ -11,6 +11,7 @@ import type { WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
 //   whatsapp-index    `${user}/items/${YYYY-MM}`        WhatsAppItem[] sent that month (UTC)
 //                     `${user}/chats`                   WhatsAppChat[]
 //                     `${user}/names`                   Record<jid, display name>
+//                     `${user}/name-sources`            Record<jid, where the name comes from>
 //                     `${user}/imports/${item}/${media}` empty; the item was copied to gallery media `media`
 //   whatsapp-messages `${user}/${item}`                 StoredMessage, what's needed to download
 //   whatsapp-data     `${user}/${item}/chunk/N`, `${user}/${item}/thumbnail`
@@ -63,6 +64,8 @@ export interface LinkState {
    * for being one, up to this version of the check.
    */
   copiesChecked?: number
+  /** The address book was fetched again from a snapshot, up to this version (see sync.ts). */
+  contactsSynced?: number
 }
 
 export interface StoredMessage {
@@ -196,7 +199,7 @@ export async function readIndex(userId: string): Promise<WhatsAppItem[]> {
   return shards.flat().sort((a, b) => b.sentAt.localeCompare(a.sentAt))
 }
 
-export async function readIndexed<T>(userId: string, name: 'chats' | 'names', fallback: T): Promise<T> {
+export async function readIndexed<T>(userId: string, name: 'chats' | 'names' | 'name-sources', fallback: T): Promise<T> {
   return ((await indexStore().get(`${userId}/${name}`, { type: 'json' })) as T | null) ?? fallback
 }
 
