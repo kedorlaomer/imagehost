@@ -14,6 +14,7 @@ import { ChatPicker, chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges } from './LabelPicker'
 import { Lightbox } from './Lightbox'
 import { labelApi, useLabels } from './labelApi'
+import { usePreloadNeighbours } from './preload'
 import { videoPreviewOf } from './upload'
 
 /** How often the tab asks for the link status; each ask also keeps the sync connected. */
@@ -546,9 +547,9 @@ function Media({ running }: { running: boolean }) {
       {selected && (
         <Viewer
           item={selected}
+          items={items ?? []}
           names={names}
           index={items?.findIndex((i) => i.id === selected.id) ?? -1}
-          total={items?.length ?? 0}
           onStep={step}
           onClose={() => setSelected(null)}
           onChange={update}
@@ -680,9 +681,9 @@ function Tile({
 
 function Viewer({
   item,
+  items,
   names,
   index,
-  total,
   onStep,
   onClose,
   onChange,
@@ -690,10 +691,11 @@ function Viewer({
   onLabel,
 }: {
   item: WhatsAppItem
+  /** Everything the lightbox can flip to; the ones next to `item` are loaded ahead of a swipe. */
+  items: WhatsAppItem[]
   names: Record<string, string>
-  /** Which of the `total` items is open, for flipping through them. */
+  /** Which of `items` is open, for flipping through them. */
   index: number
-  total: number
   onStep: (delta: 1 | -1) => void
   onClose: () => void
   onChange: (item: WhatsAppItem) => void
@@ -706,6 +708,11 @@ function Viewer({
   const [message, setMessage] = useState<string>()
   const content = whatsAppItemUrl(item, 'content')
   const importable = isImportable(item)
+
+  // Only a downloaded item can be shown at all, so the others have nothing to ask for.
+  usePreloadNeighbours(items, index, (neighbour) =>
+    neighbour.state === 'ready' ? { url: whatsAppItemUrl(neighbour, 'content'), kind: neighbour.kind } : null,
+  )
 
   async function retry() {
     setBusy(true)
@@ -735,7 +742,7 @@ function Viewer({
 
   const from = item.fromMe ? 'You' : jidLabel(item.sender ?? item.chat, names)
   return (
-    <Lightbox label="WhatsApp media" index={index} total={total} onStep={onStep} onClose={onClose}>
+    <Lightbox label="WhatsApp media" index={index} total={items.length} onStep={onStep} onClose={onClose}>
       {item.state === 'ready' ? (
         item.kind === 'image' ? (
           <img src={content} alt={item.caption ?? ''} />

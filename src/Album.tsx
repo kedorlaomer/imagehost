@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { publicMediaPath, type PublicAlbum, type PublicAlbumItem } from '../shared/labels'
 import { Lightbox } from './Lightbox'
+import { usePreloadNeighbours } from './preload'
 
 /** A published label as a photo album. Needs no account; the URL is the key. */
 export function Album({ id, token }: { id: string; token?: string }) {
@@ -27,6 +28,10 @@ export function Album({ id, token }: { id: string; token?: string }) {
   }
 
   const src = (item: PublicAlbumItem, part: 'content' | 'thumbnail') => publicMediaPath(id, item.id, part, token)
+
+  // The full-resolution ones on either side of the open item are asked for at once, so a swipe
+  // lands on media that is already there rather than on a wait for it to arrive.
+  usePreloadNeighbours(album?.items ?? [], open ?? -1, (item) => ({ url: src(item, 'content'), kind: item.kind }))
 
   if (error) return <p className="center error">{error}</p>
   if (!album) return <p className="muted center">Loading…</p>

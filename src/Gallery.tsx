@@ -3,6 +3,7 @@ import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord
 import { LabelPicker, type LabelChanges } from './LabelPicker'
 import { Lightbox } from './Lightbox'
 import { labelApiFor, useLabels } from './labelApi'
+import { usePreloadNeighbours } from './preload'
 import { uploadFile, validate } from './upload'
 
 /** In the admin view every item carries its uploader; in the user's own view none does. */
@@ -196,6 +197,10 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
 
   /** Which of the items on screen is open, for the lightbox to flip through. */
   const openIndex = selected ? (visible?.findIndex((item) => itemKey(item) === itemKey(selected)) ?? -1) : -1
+
+  // The ones on either side of the open item are asked for at once, so a swipe lands on media
+  // that is already there rather than on a wait for it to arrive.
+  usePreloadNeighbours(visible ?? [], openIndex, (item) => ({ url: `${itemUrl(item)}/content`, kind: item.kind }))
 
   function step(delta: 1 | -1) {
     const next = visible?.[openIndex + delta]
