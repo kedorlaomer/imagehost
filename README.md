@@ -17,6 +17,11 @@ Labels tab:
 
 - A feed or album has its own title and a random URL (`/feeds/<id>`, `/albums/<id>`).
   Renaming the label changes neither.
+- An album page is written out by the server rather than by the app, so it reads the same
+  without JavaScript: an old browser, and the crawler or chat app behind a link preview,
+  get the title, the description and every item in the page, with a picture for the
+  preview, and a tile opens its file in a new window. With JavaScript the same page keeps
+  its album and gains the lightbox; nothing is fetched or drawn twice.
 - Access is either **public** (anyone with the URL) or **token** (the URL also needs
   `?token=…`). Rotating the token revokes every link handed out with the old one,
   including links to single files, which carry the token too.
@@ -123,3 +128,10 @@ npm run build
 Deploy with `netlify deploy --prod`. Identity has to be enabled on the site; to make
 someone an admin, give them the role `admin` in the Netlify UI. The WhatsApp tab needs
 `WHATSAPP_SESSION_KEY` (see above); locally, put it in `.env`.
+
+The album page is answered by `netlify/functions/album-page.ts`, which writes the page out
+with `netlify/lib/album-page.ts`. Since that function has to name the app it loads, the
+bundle and the stylesheet keep the fixed names `album.js` and `album.css` (`vite.config.ts`,
+revalidated rather than cached for a year by `netlify.toml`) instead of hashed ones; the
+names are written to `netlify/lib/album-assets.ts` on every build, so the two cannot drift
+apart.

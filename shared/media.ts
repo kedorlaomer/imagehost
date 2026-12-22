@@ -84,3 +84,9 @@ export function maxBytesFor(kind: MediaKind): number {
 export function chunkCountFor(size: number): number {
   return Math.max(1, Math.ceil(size / CHUNK_SIZE))
 }
+
+/** How big a file is, the way a gallery tile or an album caption shows it. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}

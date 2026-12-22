@@ -170,3 +170,16 @@ export function publicationPath(kind: PublicationKind, publication: Pick<Publica
 export function publicMediaPath(publicationId: string, mediaId: string, part: 'content' | 'thumbnail', token?: string): string {
   return withToken(`/api/public/${publicationId}/media/${mediaId}/${part}`, token)
 }
+
+/**
+ * What an album URL that doesn't work says, word for word in the page the function
+ * renders and in the app that enhances it, so a link reads the same either way.
+ */
+export const ALBUM_UNAVAILABLE = 'This album does not exist, is switched off, or the link is no longer valid.'
+
+const ADDED_DAY = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric' })
+
+/** When an item was added to an album, the way an album caption shows it. */
+export function formatAdded(iso: string): string {
+  return ADDED_DAY.format(new Date(iso))
+}

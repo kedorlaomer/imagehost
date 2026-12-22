@@ -335,6 +335,30 @@ header .user img {
   background: var(--tile);
 }
 
+/* An album tile without JavaScript is a link to the file, not a button. */
+a.tile {
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+}
+
+/*
+ * What the album page is made of before the app loads, and the caption under a tile
+ * afterwards: the item's name, then when it was added and how big it is.
+ */
+.grid figure {
+  margin: 0;
+}
+
+.grid figcaption {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
 .tile img {
   width: 100%;
   height: 100%;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
+import { formatBytes, IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
 import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
 import { adminLabelApi, labelApi, useAdminLabels, useLabels } from './labelApi'
@@ -38,11 +38,6 @@ async function deleteMedia(item: Item): Promise<void> {
   const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
   // 404 means it is already gone, which is what the user wanted.
   if (!res.ok && res.status !== 404) throw new Error(`Delete failed (${res.status})`)
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 function formatDuration(seconds: number): string {
