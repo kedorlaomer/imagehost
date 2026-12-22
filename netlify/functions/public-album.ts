@@ -1,7 +1,7 @@
 import type { Config, Context } from '@netlify/functions'
 import type { PublicAlbum } from '../../shared/labels'
 import { error, json } from '../lib/http'
-import { existingMediaIds, liveItems, resolvePublication, toAlbumItem } from '../lib/labels'
+import { liveItems, mediaLiveness, resolvePublication, toAlbumItem } from '../lib/labels'
 
 // The data behind an album page. The page itself is the single-page app at /albums/:id.
 export default async (req: Request, context: Context) => {
@@ -11,7 +11,7 @@ export default async (req: Request, context: Context) => {
   const album: PublicAlbum = {
     title: publication.title,
     description: label.description,
-    items: liveItems(label, await existingMediaIds(ownerId)).map(toAlbumItem),
+    items: liveItems(label, ownerId, await mediaLiveness([{ ownerId, label }])).map(toAlbumItem),
   }
   return json(album)
 }

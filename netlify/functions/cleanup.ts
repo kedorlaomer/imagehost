@@ -1,7 +1,14 @@
 import type { Config } from '@netlify/functions'
-import type { LabelItem } from '../../shared/labels'
 import type { MediaRecord } from '../../shared/media'
-import { labelStore, publicationStore, updateLabel, type PublicationIndexEntry, type StoredLabel } from '../lib/labels'
+import {
+  itemOwner,
+  labelStore,
+  publicationStore,
+  updateLabel,
+  type PublicationIndexEntry,
+  type StoredLabel,
+  type StoredLabelItem,
+} from '../lib/labels'
 import { dataStore, deleteMedia, deleteMediaData, recordStore } from '../lib/storage'
 
 // Uploads that haven't completed after this long are treated as abandoned.
@@ -60,8 +67,8 @@ export default async () => {
   // 3. Labels: deleting media leaves its label entries behind (every read filters them
   // out), so take them off for good here. Step 1 always lists every record, so `live`
   // is complete as of its start; items labelled since then are left for the next run.
-  const isDead = (userId: string, item: LabelItem) =>
-    !live.has(`${userId}/${item.mediaId}`) && Date.parse(item.addedAt) < started
+  const isDead = (userId: string, item: StoredLabelItem) =>
+    !live.has(`${itemOwner(userId, item)}/${item.mediaId}`) && Date.parse(item.addedAt) < started
   let prunedItems = 0
   const publications = new Map<string, string>()
   for await (const page of labelStore().list({ paginate: true })) {

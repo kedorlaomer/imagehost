@@ -11,7 +11,7 @@ import {
   type WhatsAppStatus,
 } from '../shared/whatsapp'
 import { ChatPicker, chatName } from './ChatPicker'
-import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
 import { labelApi, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
@@ -435,19 +435,20 @@ function Media({ running }: { running: boolean }) {
     return byMedia
   }, [labels])
 
-  async function applyLabels(targets: WhatsAppItem[], { add, remove, create }: LabelChanges) {
+  async function applyLabels(targets: WhatsAppItem[], { changes, create }: LabelChanges) {
     setLabelError(undefined)
     // Taking labels off needs no copies; anything else labels every target.
     let mediaIds = new Map<string, string>()
-    if (create.length || [...add.values()].some((ids) => ids.length > 0)) {
+    const wantsAdd = changes.some(({ add }) => add.length > 0)
+    if (create.length || wantsAdd) {
       const result = await importItems(targets)
       // Labels are applied all or nothing, so the dialog stays open for another try.
       if (result.failed > 0) return
       mediaIds = result.mediaIds
     }
-    const real = (ids: string[]) => ids.map((id) => (id.startsWith(PLACEHOLDER) ? mediaIds.get(id.slice(PLACEHOLDER.length))! : id))
-    for (const id of new Set([...add.keys(), ...remove.keys()])) {
-      const result = await run(() => labelApi.items(id, { add: real(add.get(id) ?? []), remove: remove.get(id) }))
+    const real = (media: PickMedia[]) => media.map(({ id }) => (id.startsWith(PLACEHOLDER) ? mediaIds.get(id.slice(PLACEHOLDER.length))! : id))
+    for (const { label, add, remove } of changes) {
+      const result = await run(() => labelApi.items(label.id, { add: real(add), remove: real(remove) }))
       if (!result) return
     }
     for (const name of create) {
@@ -573,7 +574,7 @@ function Media({ running }: { running: boolean }) {
       {labelling && labels && (
         <LabelPicker
           labels={labels}
-          mediaIds={labellingIds}
+          media={labellingIds.map((id) => ({ id }))}
           error={importError ?? labelError}
           onApply={(changes) => applyLabels(labelling, changes)}
           onClose={() => {

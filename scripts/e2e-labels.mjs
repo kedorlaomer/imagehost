@@ -188,6 +188,44 @@ for (const [method, path, body] of [
 }
 await as(alice, 'DELETE', `/api/labels/${admin.body.id}`)
 
+console.log('admin labels across users')
+const bobId = JSON.parse(Buffer.from(bob['x-nf-identity-info'], 'base64')).user.sub
+res = await as(root, 'GET', '/api/admin/label-choices')
+const choices = res.body.labels
+check(res.status === 200 && choices.length >= 2, 'the admin is offered every label, whoever owns it')
+check(choices.every((l) => l.owner && l.owner.id && !l.token && !(l.feed ?? {}).token), 'choices name their owner and carry no token')
+const sameName = choices.filter((l) => l.name === 'Holidays')
+check(sameName.length === 2 && new Set(sameName.map((l) => l.owner.id)).size === 2, 'two labels of the same name are told apart by their owner')
+const bobsHoliday = sameName.find((l) => l.owner.id === bobId)
+
+for (const [method, path, body] of [
+  ['GET', '/api/admin/label-choices', undefined],
+  ['POST', '/api/admin/label-items', { changes: [] }],
+]) {
+  const asUser = await as(alice, method, path, body)
+  const asNobody = await as({}, method, path, body)
+  check(asUser.status === 403 && asNobody.status === 401, `${method} ${path}: user 403, nobody 401`)
+}
+
+res = await as(root, 'POST', '/api/admin/label-items', {
+  changes: [{ label: { owner: bobId, id: bobsHoliday.id }, add: [{ owner: aliceId, id: a1 }], remove: [] }],
+})
+check(res.status === 200 && res.body.items.some((i) => i.mediaId === a1 && i.owner === aliceId), "Alice's media goes on Bob's label and names its uploader")
+const bobsView = (await as(bob, 'GET', '/api/labels')).body.labels.find((l) => l.id === bobsHoliday.id)
+check(bobsView.items.length === 1 && bobsView.items.some((i) => i.mediaId === a1 && i.owner === aliceId), 'Bob sees the media an admin added')
+res = await as(root, 'POST', '/api/admin/label-items', { changes: [{ label: { owner: bobId, id: '0'.repeat(16) }, add: [], remove: [] }] })
+check(res.status === 404, 'a label that is not there is 404')
+res = await as(root, 'POST', '/api/admin/label-items', { changes: [{ label: { owner: bobId, id: bobsHoliday.id }, add: [{ owner: 'nobody' }], remove: [] }] })
+check(res.status === 400, 'media that is not there is 400')
+res = await as(root, 'POST', '/api/admin/label-items', { changes: [{ label: { owner: bobId, id: bobsHoliday.id }, add: [], remove: [{ owner: aliceId, id: a1 }] }] })
+check(res.status === 200 && !res.body.items.some((i) => i.mediaId === a1), "it comes off again")
+check((await as(bob, 'GET', '/api/labels')).body.labels.every((l) => l.id !== bobsHoliday.id || l.items.length === 0), 'and Bob is left with none')
+
+res = await as(bob, 'PUT', `/api/labels/${bobsHoliday.id}/publications/album`, { access: 'public' })
+check(res.status === 200, 'Bob publishes the label the admin filled')
+check((await fetch(base + `/api/public/${res.body.album.id}/media/${a1}/content`)).status === 200, "the file of another uploader's media is served")
+check((await fetch(base + `/api/public/${res.body.album.id}/album`)).status === 200, 'the album lists it')
+
 console.log('delete label')
 check((await as(alice, 'DELETE', `/api/labels/${label.id}`)).status === 204, 'delete the label')
 check((await as(alice, 'GET', '/api/labels')).body.labels.length === 0, 'it is gone')

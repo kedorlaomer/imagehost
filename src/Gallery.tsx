@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
-import { LabelPicker, type LabelChanges } from './LabelPicker'
+import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
-import { labelApiFor, useLabels } from './labelApi'
+import { adminLabelApi, labelApi, useAdminLabels, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
 import { uploadFile, validate } from './upload'
 
 /** In the admin view every item carries its uploader; in the user's own view none does. */
 type Item = MediaRecord & { owner?: MediaOwner }
+
+/** A label from either list: of the signed-in user, or of anybody on the All media tab. */
+type AnyLabel = { id: string; name: string; items: { mediaId: string; owner?: string }[]; owner?: MediaOwner }
 
 export type GalleryMode = 'mine' | 'all'
 
@@ -15,6 +18,10 @@ export type GalleryMode = 'mine' | 'all'
 const itemUrl = (item: Item) =>
   item.owner ? `/api/admin/media/${encodeURIComponent(item.owner.id)}/${item.id}` : `/api/media/${item.id}`
 const itemKey = (item: Item) => (item.owner ? `${item.owner.id}/${item.id}` : item.id)
+/** How a piece of media is named inside a label: by its uploader, or by nobody in one's own view. */
+const mediaKeyOf = (item: Item) => `${item.owner?.id ?? ''}/${item.id}`
+/** Anonymous uploads have no owner who could put a label on them. */
+const isSignedIn = (item: Item) => !!item.owner && !item.owner.anonymous
 
 interface UploadItem {
   key: string
@@ -89,43 +96,82 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
   let visible = ownerItems
   const checkedItems = visible?.filter((item) => checked.has(itemKey(item))) ?? []
 
-  // Labels belong to the owner of the media. In the admin view that is one uploader at a
-  // time: the one whose item is open, whose items are checked, or who is filtered by.
-  // Anonymous uploads have nobody to own a label, so they can't be labelled.
-  const checkedOwners = new Map(checkedItems.map((item) => [item.owner?.id, item.owner]))
-  const ownerInView = selected
-    ? selected.owner
-    : checked.size
-      ? checkedOwners.size === 1 ? [...checkedOwners.values()][0] : undefined
-      : owners.find(({ owner }) => owner.id === ownerFilter)?.owner
-  const labelOwner = isAll && ownerInView && !ownerInView.anonymous ? ownerInView : undefined
-  const canLabel = !isAll || !!labelOwner
-  const { labels, error: labelError, setError: setLabelError, reload: reloadLabels, run } = useLabels(canLabel, labelOwner?.id)
+  // In the admin view the labels come from everybody, so that media of any uploader can
+  // be labelled with any label; in the user's own view from their own. What is being
+  // labelled names its uploader there, since a label may hold anybody's media.
+  const { labels: ownLabels, error: ownLabelError, setError: setOwnLabelError, reload: reloadOwnLabels, run: runOwn } = useLabels(!isAll)
+  const { labels: allLabels, error: allLabelError, setError: setAllLabelError, reload: reloadAllLabels } = useAdminLabels(isAll)
+  const labels: AnyLabel[] | null = isAll ? allLabels : ownLabels
+  const labelError = isAll ? allLabelError : ownLabelError
+  const setLabelError = isAll ? setAllLabelError : setOwnLabelError
+  const reloadLabels = isAll ? reloadAllLabels : reloadOwnLabels
 
-  const filterLabel = labels?.find((l) => l.id === labelFilter)
+  // The media being labelled, by uploader as well as id. Anonymous uploads have no owner
+  // who could put a label on them, so they are left out of what gets labelled.
+  const labelled: PickMedia[] = (labelling ?? []).flatMap((key) => (items ?? []).filter((item) => itemKey(item) === key)).map(
+    (item) => ({ owner: item.owner?.id, id: item.id }),
+  )
+  // A label may name the same media of two uploaders, so the keys carry the uploader.
   const labelsOf = useMemo(() => {
     const byMedia = new Map<string, string[]>()
     for (const label of labels ?? []) {
-      for (const { mediaId } of label.items) byMedia.set(mediaId, [...(byMedia.get(mediaId) ?? []), label.name])
+      for (const item of label.items) {
+        const key = `${item.owner ?? ''}/${item.mediaId}`
+        byMedia.set(key, [...(byMedia.get(key) ?? []), label.name])
+      }
     }
     return byMedia
   }, [labels])
 
+  // Anonymous uploads have no owner who could put a label on them, so a selection with
+  // any of them isn't labelled at all rather than by accident.
+  const canLabel = !isAll || (checked.size > 0 && checkedItems.every(isSignedIn))
+
+  // Whose label a filter names: on All media a label id alone would not say whose it is,
+  // so the filter, and the option it comes from, name the uploader as well.
+  const labelFilterKey = (label: AnyLabel) => (isAll ? `${label.owner?.id ?? ''}/${label.id}` : label.id)
+  // Uploaders may have a label of the same name, so those say whose it is.
+  const duplicated = useMemo(() => {
+    const names = new Map<string, number>()
+    for (const label of labels ?? []) {
+      const name = label.name.toLocaleLowerCase()
+      names.set(name, (names.get(name) ?? 0) + 1)
+    }
+    return (label: AnyLabel) => (names.get(label.name.toLocaleLowerCase()) ?? 0) > 1
+  }, [labels])
+  const filterLabel = labels?.find((l) => labelFilterKey(l) === labelFilter)
   if (filterLabel) {
-    const on = new Set(filterLabel.items.map((item) => item.mediaId))
-    visible = visible?.filter((item) => on.has(item.id)) ?? null
+    const on = new Set(filterLabel.items.map((item) => `${item.owner ?? ''}/${item.mediaId}`))
+    visible = visible?.filter((item) => on.has(`${item.owner?.id ?? ''}/${item.id}`)) ?? null
   }
 
-  async function applyLabels(mediaIds: string[], { add, remove, create }: LabelChanges) {
+  async function applyLabels({ changes, create }: LabelChanges) {
     setLabelError(undefined)
-    const api = labelApiFor(labelOwner?.id)
-    for (const id of new Set([...add.keys(), ...remove.keys()])) {
-      const result = await run(() => api.items(id, { add: add.get(id), remove: remove.get(id) }))
-      if (!result) return
+    if (isAll) {
+      // One request puts the media on, or off, every label the picker changed.
+      const wanted = changes.map(({ label, add, remove }) => ({
+        label: { owner: label.owner?.id ?? '', id: label.id },
+        add: add.map(({ owner, id }) => ({ owner: owner ?? '', id })),
+        remove: remove.map(({ owner, id }) => ({ owner: owner ?? '', id })),
+      }))
+      try {
+        await adminLabelApi.setItems(wanted)
+      } catch (e) {
+        // The dialog stays open, so the change can be tried again.
+        setLabelError((e as Error).message)
+        return
+      }
+    } else {
+      for (const { label, add, remove } of changes) {
+        const ids = (media: PickMedia[]) => media.map(({ id }) => id)
+        const result = await runOwn(() => labelApi.items(label.id, { add: ids(add), remove: ids(remove) }))
+        if (!result) return
+      }
+      for (const name of create) {
+        if (!(await runOwn(() => labelApi.create({ name, mediaIds: labelling ?? [] })))) return
+      }
     }
-    for (const name of create) {
-      if (!(await run(() => api.create({ name, mediaIds })))) return
-    }
+    await reloadLabels()
     setLabelling(null)
     setChecked(new Set())
     setSelecting(false)
@@ -238,8 +284,8 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
             </button>
             <button
               className="secondary"
-              disabled={checked.size === 0 || !labels}
-              onClick={() => setLabelling(checkedItems.map((item) => item.id))}
+              disabled={checked.size === 0 || !labels || !canLabel}
+              onClick={() => setLabelling(checkedItems.map(itemKey))}
             >
               Label…
             </button>
@@ -254,7 +300,7 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
             </button>
             <span className="muted">
               {checked.size} selected
-              {isAll && checked.size > 0 && !canLabel && ' · to label, pick media of one signed-in uploader'}
+              {isAll && checked.size > 0 && !canLabel && ' · anonymous uploads cannot be labelled'}
             </span>
           </>
         ) : (
@@ -282,12 +328,15 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
                 ))}
               </select>
             )}
-            {(!isAll || ownerFilter) && !!labels?.length && (
+            {!!labels?.length && (
               <select value={labelFilter} onChange={(e) => setLabelFilter(e.target.value)} aria-label="Filter by label">
-                <option value="">{isAll ? 'All their media' : 'All media'} ({ownerItems?.length ?? 0})</option>
+                <option value="">
+                  {isAll && ownerFilter ? 'All their media' : 'All media'} ({ownerItems?.length ?? 0})
+                </option>
                 {labels.map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name} ({label.items.length})
+                  <option key={labelFilterKey(label)} value={labelFilterKey(label)}>
+                    {duplicated(label) && label.owner ? `${label.name} (${ownerLabel(label.owner)})` : label.name} (
+                    {label.items.length})
                   </option>
                 ))}
               </select>
@@ -372,15 +421,15 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
           <figcaption>
             <span>{selected.name}</span>
             {selected.owner && <span>Uploaded by {ownerLabel(selected.owner)}</span>}
-            {canLabel && (
+            {(!isAll || isSignedIn(selected)) && (
               <span className="chips">
-                {labelsOf.get(selected.id)?.map((name) => (
+                {labelsOf.get(mediaKeyOf(selected))?.map((name) => (
                   <span key={name} className="chip">
                     {name}
                   </span>
                 ))}
-                <button className="link" disabled={!labels} onClick={() => setLabelling([selected.id])}>
-                  {labelsOf.has(selected.id) ? 'Edit labels' : 'Add label'}
+                <button className="link" disabled={!labels} onClick={() => setLabelling([itemKey(selected)])}>
+                  {labelsOf.has(mediaKeyOf(selected)) ? 'Edit labels' : 'Add label'}
                 </button>
               </span>
             )}
@@ -396,13 +445,13 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
         </Lightbox>
       )}
 
-      {labelling && labels && (
+      {labelling && labels && labelled.length > 0 && (
         <LabelPicker
-          labels={labels}
-          mediaIds={labelling}
-          owner={labelOwner}
+          labels={labels ?? []}
+          media={labelled}
+          canCreate={!isAll}
           error={labelError}
-          onApply={(changes) => applyLabels(labelling, changes)}
+          onApply={applyLabels}
           onClose={() => {
             setLabelling(null)
             setLabelError(undefined)

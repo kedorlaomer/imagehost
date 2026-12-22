@@ -8,8 +8,13 @@ import {
   MAX_LABEL_NAME,
   MAX_LABELS_PER_USER,
   MAX_PUBLICATION_TITLE,
+  type AdminLabelChange,
+  type AdminLabelChoice,
+  type AdminLabelItemsRequest,
   type CreateLabelRequest,
   type Label,
+  type LabelRef,
+  type MediaRef,
   type Publication,
   type PublicationKind,
   type PublicationRequest,
@@ -17,16 +22,21 @@ import {
   type UpdateLabelRequest,
 } from '../../shared/labels'
 import { error, json, readJson } from './http'
+import { loadOwners } from './owners'
 import {
   addItems,
   cleanMediaIds,
   cleanText,
   deleteLabel,
-  existingMediaIds,
+  getLabel,
+  isLabelId,
   isNameTaken,
+  itemOwner,
   labelPrefix,
   listLabels,
   liveItems,
+  mediaKey,
+  mediaLiveness,
   newAccessToken,
   newLabelId,
   newPublicationId,
@@ -38,6 +48,7 @@ import {
   type PublicationIndexEntry,
   type StoredLabel,
 } from './labels'
+import { ANONYMOUS_OWNER, isMediaId, isOwnerId } from './storage'
 
 const notFound = () => error(404, 'Not found')
 
@@ -48,18 +59,44 @@ const withoutTokens = (label: Label): Label => {
 }
 
 /** The owner's view: items whose media is gone are left out. Admins get no tokens. */
-function present(label: StoredLabel, existing: Set<string>, asAdmin: boolean): Label {
-  const client = toClientLabel({ ...label, items: liveItems(label, existing) })
+function present(
+  ownerId: string,
+  label: StoredLabel,
+  exists: (ownerId: string, mediaId: string) => boolean,
+  asAdmin: boolean,
+): Label {
+  const client = toClientLabel({ ...label, items: liveItems(label, ownerId, exists) })
   return asAdmin ? withoutTokens(client) : client
 }
 
 async function presentOne(ownerId: string, label: StoredLabel, asAdmin = false): Promise<Label> {
-  return present(label, await existingMediaIds(ownerId), asAdmin)
+  return present(ownerId, label, await mediaLiveness([{ ownerId, label }]), asAdmin)
 }
 
 export async function listOwnLabels(ownerId: string, { asAdmin = false } = {}): Promise<Response> {
-  const [labels, existing] = await Promise.all([listLabels(labelPrefix(ownerId)), existingMediaIds(ownerId)])
-  return json({ labels: labels.map(({ label }) => present(label, existing, asAdmin)) })
+  const labels = await listLabels(labelPrefix(ownerId))
+  const exists = await mediaLiveness(labels)
+  return json({ labels: labels.map(({ label }) => present(ownerId, label, exists, asAdmin)) })
+}
+
+/**
+ * Every label of every user, for the admin's picker on All media, where media of any
+ * uploader can be labelled with any label. Nobody's tokens come with it, and each label
+ * carries only the media ids the picker needs to know which of the items being labelled
+ * it already has.
+ */
+export async function listLabelChoices(): Promise<Response> {
+  const [labels, ownerOf] = await Promise.all([listLabels(), loadOwners('admin-label-choices')])
+  // A label may name media of more than one uploader, so every uploader it names is asked.
+  const exists = await mediaLiveness(labels)
+  const choices: AdminLabelChoice[] = labels.map(({ ownerId, label }) => ({
+    id: label.id,
+    name: label.name,
+    owner: ownerOf(ownerId),
+    // Media that is gone is left out, so the picker offers only what is still there.
+    items: liveItems(label, ownerId, exists).map(({ mediaId, addedAt, ownerId: mediaOwner }) => ({ mediaId, addedAt, owner: mediaOwner })),
+  }))
+  return json({ labels: choices })
 }
 
 export async function createLabel(ownerId: string, req: Request, { asAdmin = false } = {}): Promise<Response> {
@@ -83,7 +120,8 @@ export async function createLabel(ownerId: string, req: Request, { asAdmin = fal
     createdAt: new Date().toISOString(),
     items: [],
   }
-  const label = addItems(empty, await readSnapshots(ownerId, mediaIds), mediaIds)
+  const refs: MediaRef[] = mediaIds.map((id) => ({ owner: ownerId, id }))
+  const label = addItems(empty, ownerId, await readSnapshots(refs), refs)
   if (!(await putNewLabel(ownerId, label))) return error(409, 'Please try again')
   return json(await presentOne(ownerId, label, asAdmin), 201)
 }
@@ -124,16 +162,104 @@ export async function changeLabelItems(ownerId: string, id: string, req: Request
   if (remove instanceof Response) return remove
 
   // Read before the update, which may be retried; snapshots don't change.
-  const snapshots = await readSnapshots(ownerId, add)
+  const refs: MediaRef[] = add.map((id) => ({ owner: ownerId, id }))
+  const snapshots = await readSnapshots(refs)
   const removed = new Set(remove)
   const updated = await updateLabel(ownerId, id, (label) => {
-    const next = addItems({ ...label, items: label.items.filter((item) => !removed.has(item.mediaId)) }, snapshots, add)
+    const next = addItems({ ...label, items: label.items.filter((item) => !removed.has(item.mediaId)) }, ownerId, snapshots, refs)
     if (next.items.length > MAX_ITEMS_PER_LABEL) return error(409, `A label can hold at most ${MAX_ITEMS_PER_LABEL} items`)
     return next
   })
   if (!updated) return notFound()
   if (updated instanceof Response) return updated
   return json(await presentOne(ownerId, updated, asAdmin))
+}
+
+const badRequest = (what: string) => error(400, `Invalid ${what}`)
+
+function isRealOwner(value: unknown): value is string {
+  return typeof value === 'string' && isOwnerId(value) && value !== ANONYMOUS_OWNER
+}
+
+/** A `{ owner, id }` reference to an existing label: a real user's, by its id. */
+const isLabelRef = (part: { owner?: unknown; id?: unknown }) =>
+  isRealOwner(part.owner) && typeof part.id === 'string' && isLabelId(part.id)
+
+/** A `{ owner, id }` reference to an existing media item: a real user's, by its id. */
+const isMediaRef = (part: { owner?: unknown; id?: unknown }) =>
+  isRealOwner(part.owner) && typeof part.id === 'string' && isMediaId(part.id)
+
+/**
+ * Reads a list of `{ owner, id }` references from a request body. Anything that isn't
+ * a reference to something that exists is refused as a whole, so a request never
+ * changes half of what it meant to change.
+ */
+function cleanRefs<T extends { owner: string; id: string }>(
+  value: unknown,
+  valid: (part: { owner?: unknown; id?: unknown }) => boolean,
+  max: number,
+  what: string,
+): T[] | Response {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > max) return badRequest(what)
+  const refs: T[] = []
+  for (const entry of value) {
+    const part = entry as { owner?: unknown; id?: unknown } | null
+    if (!part || typeof part !== 'object' || !valid(part)) return badRequest(what)
+    const ref = { owner: part.owner as string, id: part.id as string }
+    if (!refs.some((seen) => mediaKey(seen.owner, seen.id) === mediaKey(ref.owner, ref.id))) refs.push(ref as T)
+  }
+  return refs
+}
+
+/**
+ * Puts media on, or takes it off, labels of any user: what an admin does on All media,
+ * where the labels come from everybody and the media may come from several uploaders at
+ * once. A label or an item that isn't there is a 404, as everywhere else, and a request
+ * that names anything else is refused as a whole, so nothing is changed halfway. Every
+ * change names its own media, and the last label changed is answered with: the picker
+ * applies as one thing, so the items are the same for all of them.
+ */
+export async function changeLabelItemsAnywhere(req: Request): Promise<Response> {
+  const body = await readJson<AdminLabelItemsRequest>(req)
+  if (body instanceof Response) return body
+  if (!Array.isArray(body?.changes) || body.changes.length > MAX_LABELS_PER_USER) return badRequest('changes')
+
+  const changes: AdminLabelChange[] = []
+  for (const change of body.changes) {
+    const part = (change ?? {}) as { label?: unknown; add?: unknown; remove?: unknown }
+    if (!part.label || typeof part.label !== 'object' || !isLabelRef(part.label as { owner?: unknown; id?: unknown })) return badRequest('label')
+    const label = part.label as LabelRef
+    if (changes.some((seen) => seen.label.owner === label.owner && seen.label.id === label.id)) return badRequest('label')
+    const add = cleanRefs<MediaRef>(part.add, isMediaRef, MAX_ITEMS_PER_REQUEST, 'media')
+    if (add instanceof Response) return add
+    const remove = cleanRefs<MediaRef>(part.remove, isMediaRef, MAX_ITEMS_PER_REQUEST, 'media')
+    if (remove instanceof Response) return remove
+    changes.push({ label, add, remove })
+  }
+
+  // Every label is there before anything is changed, so a request that names one that
+  // has gone leaves all of them as they were.
+  for (const { label } of changes) if (!(await getLabel(label.owner, label.id))) return notFound()
+
+  // Read before the updates, which may be retried; snapshots don't change.
+  const snapshots = await readSnapshots(changes.flatMap(({ add }) => add))
+
+  let changed: { ownerId: string; label: StoredLabel } | undefined
+  for (const { label, add, remove } of changes) {
+    const removed = new Set(remove.map((ref) => mediaKey(ref.owner, ref.id)))
+    const updated = await updateLabel(label.owner, label.id, (current) => {
+      const keep = current.items.filter((item) => !removed.has(mediaKey(itemOwner(label.owner, item), item.mediaId)))
+      const items = addItems({ ...current, items: keep }, label.owner, snapshots, add).items
+      if (items.length > MAX_ITEMS_PER_LABEL) return error(409, `A label can hold at most ${MAX_ITEMS_PER_LABEL} items`)
+      return { ...current, items }
+    })
+    if (!updated) return notFound()
+    if (updated instanceof Response) return updated
+    changed = { ownerId: label.owner, label: updated }
+  }
+  if (!changed) return badRequest('changes')
+  return json(await presentOne(changed.ownerId, changed.label, true))
 }
 
 /**

@@ -29,12 +29,17 @@ Labels tab:
 - Admins see everyone's labels on the All labels tab, with links to their feeds and
   albums (tokens included), and can switch off or delete any feed, album or label.
   They can't change a publication's title, access or token.
-- Admins can also label anyone's media on the All media tab. Labels always belong to
-  the uploader, so the admin picks from (or creates) the uploader's labels, one
-  uploader at a time; anonymous uploads can't be labelled.
+- On the All media tab admins step outside the permission model: they can put media of
+  any uploader on any label, of any uploader, in one go, and filter by any label. The
+  picker offers every label of every user and tells apart labels of the same name by
+  their owner; labels are not created there, only picked. Such an item names its
+  uploader, and its file is served and listed like the label owner's own, so the owner
+  sees the media too. Anonymous uploads can't be labelled.
 
 Labels live in the `labels` blob store (one JSON blob per label, keyed by owner),
-and `label-publications` maps a feed or album id back to its label.
+and `label-publications` maps a feed or album id back to its label. An item on a label
+names the media by uploader as well as id, so a label can hold media of more than one
+uploader; the ones of its own owner name no uploader, and so stay as small as before.
 
 ## WhatsApp
 

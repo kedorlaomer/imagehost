@@ -1,7 +1,7 @@
 import type { Config, Context } from '@netlify/functions'
 import { FEED_ITEMS, publicMediaPath, type PublicAlbumItem } from '../../shared/labels'
 import { error } from '../lib/http'
-import { existingMediaIds, liveItems, resolvePublication, toAlbumItem } from '../lib/labels'
+import { liveItems, mediaLiveness, resolvePublication, toAlbumItem } from '../lib/labels'
 
 const escapeXml = (text: string) =>
   text.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!)
@@ -20,7 +20,7 @@ export default async (req: Request, context: Context) => {
   const origin = new URL(req.url).origin
   const media = (item: PublicAlbumItem, part: 'content' | 'thumbnail') =>
     origin + publicMediaPath(publication.id, item.id, part, publication.token)
-  const items = liveItems(label, await existingMediaIds(ownerId)).slice(0, FEED_ITEMS).map(toAlbumItem)
+  const items = liveItems(label, ownerId, await mediaLiveness([{ ownerId, label }])).slice(0, FEED_ITEMS).map(toAlbumItem)
   const self = new URL(req.url)
   self.search = token ? `?token=${encodeURIComponent(token)}` : ''
 

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   MAX_ITEMS_PER_REQUEST,
   type AdminLabel,
+  type AdminLabelChange,
+  type AdminLabelChoice,
   type CreateLabelRequest,
   type Label,
   type PublicationKind,
@@ -66,6 +68,13 @@ const adminLabelUrl = (label: AdminLabel) => `/api/admin/labels/${encodeURICompo
 
 export const adminLabelApi = {
   list: async () => (await api<{ labels: AdminLabel[] }>('/api/admin/labels')).labels,
+  /** Every label of every user, for labelling any media with any label on All media. */
+  choices: async () => (await api<{ labels: AdminLabelChoice[] }>('/api/admin/label-choices')).labels,
+  /**
+   * Puts media of any uploader on, or takes it off, labels of any user, in one request:
+   * every change names its own media, so one round trip is all it takes.
+   */
+  setItems: (changes: AdminLabelChange[]) => api<Label>('/api/admin/label-items', send('POST', { changes })),
   remove: (label: AdminLabel) => api<void>(adminLabelUrl(label), send('DELETE')),
   setEnabled: (label: AdminLabel, kind: PublicationKind, enabled: boolean) =>
     api<Label>(`${adminLabelUrl(label)}/publications/${kind}`, send('PUT', { enabled })),
@@ -119,4 +128,30 @@ export function useLabels(enabled = true, owner?: string) {
   )
 
   return { labels, error, setError, reload, run }
+}
+
+/**
+ * Every label of every user, for the admin's picker on All media, where media of any
+ * uploader can be labelled with any label. Kept in step by reloading after a change,
+ * since one change may touch labels of more than one owner at once.
+ */
+export function useAdminLabels(enabled = true) {
+  const [state, setState] = useState<{ labels: AdminLabelChoice[] | null }>({ labels: null })
+  const [error, setError] = useState<string>()
+
+  const reload = useCallback(async () => {
+    if (!enabled) return
+    try {
+      setState({ labels: await adminLabelApi.choices() })
+      setError(undefined)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }, [enabled])
+
+  useEffect(() => {
+    reload()
+  }, [reload])
+
+  return { labels: state.labels, error, setError, reload }
 }

@@ -1,9 +1,9 @@
 import { getStore } from '@netlify/blobs'
-import type { Label, LabelItem, PublicationKind, Publication, PublicAlbumItem } from '../../shared/labels'
+import type { Label, LabelItem, MediaRef, PublicationKind, Publication, PublicAlbumItem } from '../../shared/labels'
 import type { MediaRecord } from '../../shared/media'
 import { randomHex, sameSecret } from './crypto'
 import { error } from './http'
-import { isMediaId, recordPrefix, recordStore } from './storage'
+import { isMediaId, recordKey, recordPrefix, recordStore } from './storage'
 
 // A label is one JSON blob under its owner's id, like media records, so listing a
 // user's labels is a prefix list. Labels change often and must read back at once
@@ -14,6 +14,8 @@ export const publicationStore = () => getStore({ name: 'label-publications', con
 
 export const labelPrefix = (userId: string) => `${userId}/`
 export const labelKey = (userId: string, id: string) => `${userId}/${id}`
+/** How a labelled item names its media: by uploader as well as id, since it need not be the label's. */
+export const mediaKey = (ownerId: string, mediaId: string) => `${ownerId}/${mediaId}`
 
 const LABEL_ID_PATTERN = /^[0-9a-f]{16}$/
 const PUBLICATION_ID_PATTERN = /^[0-9a-f]{32}$/
@@ -33,6 +35,11 @@ export type MediaSnapshot = Omit<PublicAlbumItem, 'id' | 'addedAt'>
 
 export interface StoredLabelItem extends LabelItem {
   media: MediaSnapshot
+  /**
+   * The uploader of the media, when it isn't the label's own owner. Only an admin puts
+   * another user's media on a label, so the great many items have no owner named here.
+   */
+  ownerId?: string
 }
 
 export interface StoredLabel extends Omit<Label, 'items'> {
@@ -51,9 +58,12 @@ export function snapshotOf(record: MediaRecord): MediaSnapshot {
   return { name, kind, type, size, hasThumbnail, width, height, duration }
 }
 
-/** The owner's view of a label: the snapshots are an implementation detail. */
+/**
+ * The owner's view of a label: the snapshots are an implementation detail, and so is
+ * the uploader of media that is the owner's own.
+ */
 export function toClientLabel(label: StoredLabel): Label {
-  return { ...label, items: label.items.map(({ mediaId, addedAt }) => ({ mediaId, addedAt })) }
+  return { ...label, items: label.items.map(({ mediaId, addedAt, ownerId }) => ({ mediaId, addedAt, owner: ownerId })) }
 }
 
 export function toAlbumItem({ mediaId, addedAt, media }: StoredLabelItem): PublicAlbumItem {
@@ -133,6 +143,19 @@ export async function existingMediaIds(userId: string): Promise<Set<string>> {
   return new Set(blobs.map((b) => b.key.slice(b.key.indexOf('/') + 1)))
 }
 
+/**
+ * Says whether labelled media still exists. A label can name media of more than one
+ * uploader (an admin can put anybody's media on any label), and another user's media is
+ * not under this user's prefix, so the question is asked of every uploader at once.
+ */
+export async function mediaLiveness(labels: { ownerId: string; label: StoredLabel }[]): Promise<(ownerId: string, mediaId: string) => boolean> {
+  const owners = new Set(labels.map(({ ownerId }) => ownerId))
+  for (const { label } of labels) for (const item of label.items) if (item.ownerId) owners.add(item.ownerId)
+  const existing = new Map<string, Set<string>>()
+  await Promise.all([...owners].map(async (owner) => existing.set(owner, await existingMediaIds(owner))))
+  return (ownerId, mediaId) => existing.get(ownerId)?.has(mediaId) ?? false
+}
+
 export interface ResolvedPublication {
   ownerId: string
   label: StoredLabel
@@ -160,13 +183,20 @@ export async function resolvePublication(
   return { ownerId: entry.ownerId, label, kind: entry.kind, publication }
 }
 
+/** The uploader of a labelled item: the label's own owner unless another one is named. */
+export const itemOwner = (ownerId: string, item: { ownerId?: string }) => item.ownerId ?? ownerId
+
 /**
  * The label's items whose media still exists, newest-labelled first. Deleting media
  * doesn't touch its labels (a bulk delete would make every label a write hotspot);
  * dead items are filtered out here on every read and pruned for good by cleanup.
  */
-export function liveItems(label: StoredLabel, existing: Set<string>): StoredLabelItem[] {
-  return label.items.filter((item) => existing.has(item.mediaId))
+export function liveItems(
+  label: StoredLabel,
+  ownerId: string,
+  exists: (ownerId: string, mediaId: string) => boolean,
+): StoredLabelItem[] {
+  return label.items.filter((item) => exists(itemOwner(ownerId, item), item.mediaId))
 }
 
 /** Trims a free-text field and checks its length, or returns a 400 response. */
@@ -195,33 +225,40 @@ export function isNameTaken(labels: { label: StoredLabel }[], name: string, exce
 const SNAPSHOT_CONCURRENCY = 16
 
 /**
- * Reads the user's media records for `mediaIds` and returns snapshots of those that
- * exist and finished uploading. Anything else is left out: another user's id simply
- * isn't found under this user's prefix.
+ * Reads the media records for `refs` and returns snapshots of those that exist and
+ * finished uploading, by `${owner}/${id}`. Anything else is left out: an id that isn't
+ * under the named owner simply isn't found.
  */
-export async function readSnapshots(userId: string, mediaIds: string[]): Promise<Map<string, MediaSnapshot>> {
+export async function readSnapshots(refs: MediaRef[]): Promise<Map<string, MediaSnapshot>> {
   const store = recordStore()
   const result = new Map<string, MediaSnapshot>()
-  for (let i = 0; i < mediaIds.length; i += SNAPSHOT_CONCURRENCY) {
-    const batch = mediaIds.slice(i, i + SNAPSHOT_CONCURRENCY)
-    const records = await Promise.all(batch.map((id) => store.get(`${recordPrefix(userId)}${id}`, { type: 'json' }) as Promise<MediaRecord | null>))
+  for (let i = 0; i < refs.length; i += SNAPSHOT_CONCURRENCY) {
+    const batch = refs.slice(i, i + SNAPSHOT_CONCURRENCY)
+    const records = await Promise.all(
+      batch.map((ref) => store.get(recordKey(ref.owner, ref.id), { type: 'json' }) as Promise<MediaRecord | null>),
+    )
     records.forEach((record, j) => {
-      if (record?.status === 'ready') result.set(batch[j], snapshotOf(record))
+      if (record?.status === 'ready') result.set(mediaKey(batch[j].owner, batch[j].id), snapshotOf(record))
     })
   }
   return result
 }
 
-/** Adds items at the front (newest first); items already on the label keep their place. */
-export function addItems(label: StoredLabel, snapshots: Map<string, MediaSnapshot>, mediaIds: string[]): StoredLabel {
-  const present = new Set(label.items.map((item) => item.mediaId))
+/**
+ * Adds items at the front (newest first); items already on the label keep their place.
+ * Media of the label's own owner is stored without an owner, so the great many items
+ * stay as small as they were; anybody else's media names its uploader.
+ */
+export function addItems(label: StoredLabel, ownerId: string, snapshots: Map<string, MediaSnapshot>, refs: MediaRef[]): StoredLabel {
+  const present = new Set(label.items.map((item) => mediaKey(itemOwner(ownerId, item), item.mediaId)))
   const addedAt = new Date().toISOString()
   const added: StoredLabelItem[] = []
-  for (const mediaId of mediaIds) {
-    const media = snapshots.get(mediaId)
-    if (!media || present.has(mediaId)) continue
-    present.add(mediaId)
-    added.push({ mediaId, addedAt, media })
+  for (const ref of refs) {
+    const key = mediaKey(ref.owner, ref.id)
+    const media = snapshots.get(key)
+    if (!media || present.has(key)) continue
+    present.add(key)
+    added.push({ mediaId: ref.id, addedAt, media, ownerId: ref.owner === ownerId ? undefined : ref.owner })
   }
   return { ...label, items: [...added, ...label.items] }
 }
