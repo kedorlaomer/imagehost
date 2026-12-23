@@ -133,6 +133,62 @@ export function isImportable(item: Pick<WhatsAppItem, 'state' | 'type' | 'kind' 
   return item.kind === 'video' && (VIDEO_TYPES as readonly string[]).includes(item.type)
 }
 
+/**
+ * What a chat may be handed at once. WhatsApp takes photos up to about 16 MB and
+ * videos up to about 64 MB; a bigger video is cut at a keyframe to fit first.
+ */
+export const MAX_OUTBOUND_IMAGE_BYTES = 16 * 1024 * 1024
+export const MAX_OUTBOUND_VIDEO_BYTES = 64 * 1024 * 1024
+
+/** Media posted to a chat from the gallery, named by its uploader as well as its id. */
+export interface OutboundMedia {
+  /** Uploader of the media; absent for the sender's own. */
+  owner?: string
+  id: string
+}
+
+/**
+ * A post of gallery media to one chat, queued for the account's WhatsApp connection.
+ * The browser posts it and watches it; the sync run sends it and writes what happened
+ * back, so the two never have to hold a connection between them.
+ */
+export interface SendRequest {
+  id: string
+  /** Chat it goes to: a contact, a group, or a number typed into the picker. */
+  chat: string
+  media: OutboundMedia[]
+  /** When it was queued. */
+  createdAt: string
+  state: SendState
+  /** When the run started on it. */
+  startedAt?: string
+  /** When it was finished, sent or failed alike. */
+  finishedAt?: string
+  /** What happened to each item, in the order they were queued. */
+  results?: SendResult[]
+  /** Why nothing was sent: the item was deleted, or too large for WhatsApp. */
+  error?: string
+}
+
+export type SendState =
+  /** Queued; the run picks it up when it is connected. */
+  | 'queued'
+  /** The run is sending it. */
+  | 'sending'
+  /** Every item arrived in the chat. */
+  | 'sent'
+  /** None of them could be sent. */
+  | 'failed'
+
+export interface SendResult {
+  name: string
+  sent: boolean
+  /** Why it didn't arrive, when it didn't. */
+  error?: string
+  /** Set when the video had to be cut at a keyframe to fit. */
+  cut?: { originalSize: number; originalDuration: number; duration: number }
+}
+
 /** Whether asking again could help: not for view-once media or media WhatsApp gave no key for. */
 export function isRetryable(item: Pick<WhatsAppItem, 'state' | 'reason'>): boolean {
   return (item.state === 'failed' || item.state === 'unavailable') && item.reason !== 'view-once' && item.reason !== 'no-key'

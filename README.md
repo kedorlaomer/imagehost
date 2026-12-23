@@ -75,6 +75,13 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   from the viewer or many at once with Select, where they can be labelled and
   published. The copy is independent of WhatsApp. Labelling WhatsApp items from the
   tab copies them into My media first, since labels hold gallery media.
+- **Posting.** Gallery media goes back out to a chat. Select items on My media or All
+  media — an admin posts media of any uploader — and press WhatsApp…; the picker offers
+  the user's chats, and a number typed in is posted to as it is. The browser only queues
+  the post: the account's sync run, which is what holds the connection, sends it and
+  writes what happened back, and the gallery says what became of it. Photos over 16 MB
+  aren't posted, and a video over 64 MB is cut at the last keyframe that fits first,
+  without re-encoding.
 - **Unlink** logs the device out and deletes the session and all WhatsApp media;
   imported copies stay. If the device is removed on the phone instead, the media stays
   until the user deletes it or links again.
@@ -84,7 +91,7 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   site (`openssl rand -hex 32`). Changing it logs every account out.
 
 Stores: `whatsapp-state` (link state per user), `whatsapp-auth` (encrypted session),
-`whatsapp-index` (item index per user and month, chat list, names, imports),
+`whatsapp-index` (item index per user and month, chat list, names, imports and posts),
 `whatsapp-messages` (what's needed to download each item) and `whatsapp-data` (files
 and thumbnails, in the same 4 MiB chunks as uploads).
 

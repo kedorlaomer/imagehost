@@ -26,11 +26,13 @@ import {
   isRetryable,
   STATUS_LIFETIME_MS,
   WAITING_LIMIT_MS,
+  type SendRequest,
   type WhatsAppChat,
   type WhatsAppFailure,
   type WhatsAppItem,
 } from '../../../shared/whatsapp'
 import { blobAuthState, isPaired } from './auth'
+import { postToChat } from './outbound'
 import { copyOf, decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
 import {
   copiedItemIdFor,
@@ -42,7 +44,9 @@ import {
   itemIdFor,
   messageKey,
   messageStore,
+  listSends,
   monthOf,
+  putSend,
   readIndexed,
   shardKey,
   updateState,
@@ -78,6 +82,12 @@ const PAIRING_TIMEOUT_MS = 5 * 60 * 1000
 const INDEX_FLUSH_MS = 3000
 const MAX_ATTEMPTS = 3
 const PARALLEL_DOWNLOADS = 3
+/** The send queue is looked at this often while connected. */
+const SEND_POLL_MS = 2000
+/** A post left in `sending` for longer than this is taken up again: its run died mid-send. */
+const SEND_STALE_MS = 10 * 60 * 1000
+/** Finished posts are kept this long for the browser to read, then dropped. */
+const SEND_KEEP_MS = 30 * 60 * 1000
 /**
  * Re-upload requests open at once. The phone answers within a second when it's online,
  * so this hardly slows it down then; when it's offline, it keeps a run from sending a
@@ -932,6 +942,60 @@ export async function run(options: RunOptions): Promise<void> {
     }
   }
 
+  /** True while a post is waiting to go, so the run doesn't finish before it has. */
+  let sending = false
+
+  /**
+   * Posts the gallery media the browser queued to the chats it chose. Only this run is
+   * connected, so only it can send; a post left behind by a run that died is taken up
+   * again once it looks stale.
+   */
+  const sender = async () => {
+    while (!done.signal.aborted) {
+      if (closed || !sock) {
+        await sleep(SEND_POLL_MS, done.signal)
+        continue
+      }
+      let open: SendRequest[]
+      try {
+        const stale = Date.now() - SEND_STALE_MS
+        open = (await listSends(userId, SEND_KEEP_MS)).filter(
+          (r) => r.state === 'queued' || (r.state === 'sending' && Date.parse(r.startedAt ?? r.createdAt) < stale),
+        )
+      } catch (e) {
+        log(userId, 'reading the post queue failed', e)
+        await sleep(SEND_POLL_MS, done.signal)
+        continue
+      }
+      sending = open.length > 0
+      if (open.length === 0) {
+        await sleep(SEND_POLL_MS, done.signal)
+        continue
+      }
+      for (const request of open) {
+        if (done.signal.aborted || closed) break
+        const claimed: SendRequest = { ...request, state: 'sending', startedAt: new Date().toISOString() }
+        await putSend(userId, claimed).catch((e) => log(userId, 'claiming a post failed', e))
+        let finished: SendRequest
+        try {
+          finished = await postToChat(sock, userId, claimed)
+        } catch (e) {
+          // Whatever went out before this went out; the rest is left to the user to try again.
+          finished = {
+            ...claimed,
+            state: 'failed',
+            finishedAt: new Date().toISOString(),
+            results: claimed.media.map((m) => ({ name: m.id, sent: false, error: 'Sending failed' })),
+            error: (e as Error)?.message?.slice(0, 120) ?? 'Sending failed',
+          }
+          log(userId, 'posting failed', e)
+        }
+        await putSend(userId, finished).catch((e) => log(userId, 'writing a post back failed', e))
+        log(userId, `posted ${finished.results?.filter((r) => r.sent).length ?? 0} of ${claimed.media.length} to ${claimed.chat}`)
+      }
+    }
+  }
+
   // Housekeeping: lease, index flushes, retries the user asked for, and deciding when to stop.
   const keeper = async () => {
     let lastRenew = Date.now()
@@ -999,7 +1063,15 @@ export async function run(options: RunOptions): Promise<void> {
         // Requests just sent get a couple of minutes for their answers.
         // Only while some are still open: an answered request needs no grace.
         const answering = open.size > 0 && now - lastAsked < ANSWER_GRACE_MS
-        if (state?.phase === 'linked' && quiet && index.queue.length === 0 && purgeQueue.length === 0 && !answering && !watched) {
+        if (
+          state?.phase === 'linked' &&
+          quiet &&
+          index.queue.length === 0 &&
+          purgeQueue.length === 0 &&
+          !answering &&
+          !watched &&
+          !sending
+        ) {
           return finish('nothing left to do')
         }
       }
@@ -1045,7 +1117,7 @@ export async function run(options: RunOptions): Promise<void> {
     : Promise.resolve()
 
   try {
-    await Promise.all([connection(), keeper(), purger(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
+    await Promise.all([connection(), keeper(), purger(), sender(), ...Array.from({ length: PARALLEL_DOWNLOADS }, downloader)])
   } finally {
     await adding
     await checking

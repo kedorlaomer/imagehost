@@ -1,6 +1,6 @@
 import { getStore, type Store } from '@netlify/blobs'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import type { WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
+import type { SendRequest, WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
 
 // Everything WhatsApp-related lives in its own stores, keyed by the Identity user id
 // first, like the media stores. Admins see none of it.
@@ -13,6 +13,7 @@ import type { WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
 //                     `${user}/names`                   Record<jid, display name>
 //                     `${user}/name-sources`            Record<jid, where the name comes from>
 //                     `${user}/imports/${item}/${media}` empty; the item was copied to gallery media `media`
+//                     `${user}/sends/${request}`          SendRequest, a post of gallery media to a chat
 //   whatsapp-messages `${user}/${item}`                 StoredMessage, what's needed to download
 //   whatsapp-data     `${user}/${item}/chunk/N`, `${user}/${item}/thumbnail`
 //
@@ -204,6 +205,42 @@ export async function readIndexed<T>(userId: string, name: 'chats' | 'names' | '
 }
 
 export type Chats = WhatsAppChat[]
+
+const sendsPrefix = (userId: string) => `${userId}/sends/`
+export const sendKey = (userId: string, requestId: string) => `${sendsPrefix(userId)}${requestId}`
+
+/** One send request, or null if it is not there (never posted, or long since cleaned up). */
+export async function readSend(userId: string, requestId: string): Promise<SendRequest | null> {
+  return (await indexStore().get(sendKey(userId, requestId), { type: 'json' })) as SendRequest | null
+}
+
+/**
+ * The user's send requests, oldest first. Requests whose state is not `queued` and that
+ * are older than `maxAgeMs` are deleted, so a finished or abandoned post does not pile up.
+ */
+export async function listSends(userId: string, maxAgeMs: number): Promise<SendRequest[]> {
+  const prefix = sendsPrefix(userId)
+  const cutoff = Date.now() - maxAgeMs
+  const requests: SendRequest[] = []
+  for await (const page of indexStore().list({ prefix, paginate: true })) {
+    for (const { key } of page.blobs) {
+      const request = (await indexStore().get(key, { type: 'json' })) as SendRequest | null
+      if (!request) continue
+      const age = Date.parse(request.createdAt)
+      if (Number.isFinite(age) && age < cutoff && request.state !== 'queued') {
+        await indexStore().delete(key)
+        continue
+      }
+      requests.push(request)
+    }
+  }
+  return requests.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
+export const putSend = (userId: string, request: SendRequest) => indexStore().setJSON(sendKey(userId, request.id), request)
+
+/** A fresh id for a send request. */
+export const newSendId = () => randomBytes(8).toString('hex')
 
 const importsPrefix = (userId: string, item = '') => `${userId}/imports/${item && `${item}/`}`
 export const importKey = (userId: string, item: string, mediaId: string) => `${importsPrefix(userId, item)}${mediaId}`

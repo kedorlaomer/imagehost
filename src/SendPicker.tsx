@@ -1,0 +1,98 @@
+import { useRef, useState, type KeyboardEvent } from 'react'
+import type { WhatsAppChat } from '../shared/whatsapp'
+import { chatName } from './ChatPicker'
+import { useVisibleArea } from './useVisibleArea'
+
+/**
+ * Picks the chat a post goes to, laid out like the other pickers: one field finds a chat
+ * by name or by number, and a click sends. A number that matches none of the user's chats
+ * is offered as a number of its own, so somebody not in the chat list can be posted to
+ * too — WhatsApp answers for whether that number has an account.
+ */
+export function SendPicker({
+  chats,
+  count,
+  onSend,
+  onClose,
+}: {
+  chats: WhatsAppChat[]
+  /** How much is going, for the heading. */
+  count: number
+  onSend: (chat: string) => void
+  onClose: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const backdrop = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  useVisibleArea(backdrop)
+  // A touch screen would open its keyboard over half of the list.
+  const [finePointer] = useState(() => matchMedia('(pointer: fine)').matches)
+
+  const wanted = query.trim()
+  const lower = wanted.toLocaleLowerCase()
+  const digits = wanted.replace(/[\s()+-]/g, '')
+  // Only a number of a length WhatsApp knows is worth offering as one.
+  const typed = /^\d{7,15}$/.test(digits)
+  const matches = (chat: WhatsAppChat) =>
+    chatName(chat).toLocaleLowerCase().includes(lower) ||
+    (typed && chat.jid.split('@')[0].replace(/\D/g, '').includes(digits))
+  const shown = chats.filter(matches)
+
+  // Enter sends to the only chat left, or to the number typed, so a few letters and Enter
+  // are enough.
+  function onQueryKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    if (typed && shown.length === 0) onSend(digits)
+    else if (shown.length === 1) onSend(shown[0].jid)
+  }
+
+  const row = (jid: string, name: string) => (
+    <li key={jid}>
+      <button type="button" onClick={() => onSend(jid)}>
+        <span className="name">{name}</span>
+      </button>
+    </li>
+  )
+
+  return (
+    <div className="dialog-backdrop" ref={backdrop} onClick={onClose}>
+      <div
+        className="dialog picker"
+        role="dialog"
+        aria-label="Send to WhatsApp"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+      >
+        <h2>Send {count === 1 ? 'this item' : `${count} items`} to</h2>
+        <input
+          type="search"
+          placeholder="Find a chat, or a number"
+          aria-label="Find a chat, or a number"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onQueryKey}
+          autoFocus={finePointer}
+        />
+        <ul ref={list}>
+          {shown.map((c) => row(c.jid, chatName(c)))}
+          {typed && shown.length === 0 && (
+            <li>
+              <button type="button" className="create" onClick={() => onSend(digits)}>
+                <span aria-hidden="true">+</span>
+                <span className="name">Send to +{digits}</span>
+              </button>
+            </li>
+          )}
+          {!wanted && chats.length === 0 && <li className="muted">No chats of yours yet.</li>}
+          {wanted && shown.length === 0 && !typed && <li className="muted">No chat matches “{wanted}”.</li>}
+        </ul>
+        <div className="actions">
+          <button type="button" className="secondary" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

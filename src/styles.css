@@ -280,7 +280,8 @@ header .user img {
   margin-bottom: 1.2rem;
 }
 
-.uploads {
+.uploads,
+.posts {
   list-style: none;
   padding: 0;
   margin: 0 0 1.2rem;
@@ -289,20 +290,23 @@ header .user img {
   max-width: 40rem;
 }
 
-.uploads li {
+.uploads li,
+.posts li {
   display: flex;
   align-items: center;
   gap: 1rem;
 }
 
-.uploads .name {
+.uploads .name,
+.posts .name {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.uploads li.failed .name {
+.uploads li.failed .name,
+.posts li.failed .name {
   color: var(--danger);
 }
 
