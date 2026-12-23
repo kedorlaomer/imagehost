@@ -149,22 +149,37 @@ async function postOne(
   }
 }
 
+/** The message that goes with the media, sent as its own message before it. */
+async function postText(sock: WASocket, chat: string, text: string): Promise<SendResult> {
+  try {
+    await sock.sendMessage(chat, { text })
+    return { name: 'message', sent: true }
+  } catch (e) {
+    return { name: 'message', sent: false, error: reasonOf(e) }
+  }
+}
+
 /**
  * Posts every item to the chat and returns what happened. An item that fails doesn't stop
- * the ones after it; the request counts as sent only when all of them got there.
+ * the ones after it; the post counts as sent only when all of it got there.
  */
 export async function postToChat(sock: WASocket, userId: string, request: SendRequest): Promise<SendRequest> {
+  // The message goes first: it says what is coming, and it lands even when an item after
+  // it doesn't.
+  const textResult = request.text ? await postText(sock, request.chat, request.text) : undefined
   const results: SendResult[] = []
   for (const [index, media] of request.media.entries()) {
     results.push(await postOne(sock, userId, request.chat, media, index))
   }
-  const sent = results.filter((r) => r.sent).length
-  const errors = [...new Set(results.filter((r) => !r.sent).map((r) => r.error).filter(Boolean))]
+  const parts = [...results, ...(textResult ? [textResult] : [])]
+  const sent = parts.filter((r) => r.sent).length
+  const errors = [...new Set(parts.filter((r) => !r.sent).map((r) => r.error).filter(Boolean))]
   return {
     ...request,
-    state: sent === results.length ? 'sent' : 'failed',
+    state: sent === parts.length ? 'sent' : 'failed',
     finishedAt: new Date().toISOString(),
     results,
+    ...(textResult ? { textResult } : {}),
     ...(errors.length ? { error: errors.join('; ') } : {}),
   }
 }

@@ -139,6 +139,8 @@ export function isImportable(item: Pick<WhatsAppItem, 'state' | 'type' | 'kind' 
  */
 export const MAX_OUTBOUND_IMAGE_BYTES = 16 * 1024 * 1024
 export const MAX_OUTBOUND_VIDEO_BYTES = 64 * 1024 * 1024
+/** How much a post may say along with its media. */
+export const MAX_OUTBOUND_TEXT = 2000
 
 /** Media posted to a chat from the gallery, named by its uploader as well as its id. */
 export interface OutboundMedia {
@@ -157,6 +159,8 @@ export interface SendRequest {
   /** Chat it goes to: a contact, a group, or a number typed into the picker. */
   chat: string
   media: OutboundMedia[]
+  /** A message that goes with the media, sent just before it. Optional. */
+  text?: string
   /** When it was queued. */
   createdAt: string
   state: SendState
@@ -166,6 +170,8 @@ export interface SendRequest {
   finishedAt?: string
   /** What happened to each item, in the order they were queued. */
   results?: SendResult[]
+  /** What happened to the message, when there was one. */
+  textResult?: SendResult
   /** Why nothing was sent: the item was deleted, or too large for WhatsApp. */
   error?: string
 }
@@ -175,9 +181,9 @@ export type SendState =
   | 'queued'
   /** The run is sending it. */
   | 'sending'
-  /** Every item arrived in the chat. */
+  /** All of it arrived in the chat: the message, if there was one, and every item. */
   | 'sent'
-  /** None of them could be sent. */
+  /** Some of it did not arrive; `results` and `textResult` say which. */
   | 'failed'
 
 export interface SendResult {

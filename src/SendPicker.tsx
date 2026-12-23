@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from 'react'
-import type { WhatsAppChat } from '../shared/whatsapp'
+import { MAX_OUTBOUND_TEXT, type WhatsAppChat } from '../shared/whatsapp'
 import { chatName } from './ChatPicker'
 import { useVisibleArea } from './useVisibleArea'
 
@@ -7,7 +7,8 @@ import { useVisibleArea } from './useVisibleArea'
  * Picks the chat a post goes to, laid out like the other pickers: one field finds a chat
  * by name or by number, and a click sends. A number that matches none of the user's chats
  * is offered as a number of its own, so somebody not in the chat list can be posted to
- * too — WhatsApp answers for whether that number has an account.
+ * too — WhatsApp answers for whether that number has an account. What is typed below the
+ * list goes along with the media, as a message of its own before it; it may be left out.
  */
 export function SendPicker({
   chats,
@@ -18,10 +19,13 @@ export function SendPicker({
   chats: WhatsAppChat[]
   /** How much is going, for the heading. */
   count: number
-  onSend: (chat: string) => void
+  /** Sends to a chat — a JID, or the digits of a number typed in — with the message. */
+  onSend: (chat: string, message: string) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
+  /** What is said along with the media; it may be left out. */
+  const [message, setMessage] = useState('')
   const backdrop = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLUListElement>(null)
   useVisibleArea(backdrop)
@@ -43,13 +47,14 @@ export function SendPicker({
   function onQueryKey(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key !== 'Enter') return
     e.preventDefault()
-    if (typed && shown.length === 0) onSend(digits)
-    else if (shown.length === 1) onSend(shown[0].jid)
+    const text = message.trim()
+    if (typed && shown.length === 0) onSend(digits, text)
+    else if (shown.length === 1) onSend(shown[0].jid, text)
   }
 
   const row = (jid: string, name: string) => (
     <li key={jid}>
-      <button type="button" onClick={() => onSend(jid)}>
+      <button type="button" onClick={() => onSend(jid, message.trim())}>
         <span className="name">{name}</span>
       </button>
     </li>
@@ -78,7 +83,7 @@ export function SendPicker({
           {shown.map((c) => row(c.jid, chatName(c)))}
           {typed && shown.length === 0 && (
             <li>
-              <button type="button" className="create" onClick={() => onSend(digits)}>
+              <button type="button" className="create" onClick={() => onSend(digits, message.trim())}>
                 <span aria-hidden="true">+</span>
                 <span className="name">Send to +{digits}</span>
               </button>
@@ -87,6 +92,13 @@ export function SendPicker({
           {!wanted && chats.length === 0 && <li className="muted">No chats of yours yet.</li>}
           {wanted && shown.length === 0 && !typed && <li className="muted">No chat matches “{wanted}”.</li>}
         </ul>
+        <textarea
+          value={message}
+          maxLength={MAX_OUTBOUND_TEXT}
+          placeholder="Message (optional, sent before the media)"
+          rows={2}
+          onChange={(e) => setMessage(e.target.value)}
+        />
         <div className="actions">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel

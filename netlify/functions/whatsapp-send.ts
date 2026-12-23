@@ -1,5 +1,5 @@
 import type { Config } from '@netlify/functions'
-import type { OutboundMedia, SendRequest } from '../../shared/whatsapp'
+import { MAX_OUTBOUND_TEXT, type OutboundMedia, type SendRequest } from '../../shared/whatsapp'
 import { checkOrigin, error, isAdmin, json, readJson, requireUser } from '../lib/http'
 import { isMediaId, isOwnerId } from '../lib/storage'
 import { getState, newSendId, putSend } from '../lib/whatsapp/store'
@@ -33,10 +33,14 @@ export default async (req: Request) => {
   const user = await requireUser()
   if (user instanceof Response) return user
 
-  const body = await readJson<{ chat?: unknown; media?: unknown }>(req)
+  const body = await readJson<{ chat?: unknown; media?: unknown; text?: unknown }>(req)
   if (body instanceof Response) return body
   const chat = recipientOf(body.chat)
   if (!chat) return error(400, 'Choose a chat or type a number')
+
+  // A message is optional; what is typed goes as it is, and only its length is judged.
+  const typed = typeof body.text === 'string' ? body.text.trim() : ''
+  if (typed.length > MAX_OUTBOUND_TEXT) return error(400, `A message is at most ${MAX_OUTBOUND_TEXT} characters`)
 
   if (!Array.isArray(body.media) || body.media.length === 0) return error(400, 'Choose at least one photo or video')
   if (body.media.length > MAX_ITEMS) return error(400, `At most ${MAX_ITEMS} items at a time`)
@@ -57,7 +61,14 @@ export default async (req: Request) => {
     return error(409, state.phase === 'logged-out' ? 'Your WhatsApp link was removed on the phone; link again to post' : 'Link your WhatsApp account first')
   }
 
-  const request: SendRequest = { id: newSendId(), chat, media, createdAt: new Date().toISOString(), state: 'queued' }
+  const request: SendRequest = {
+    id: newSendId(),
+    chat,
+    media,
+    ...(typed ? { text: typed } : {}),
+    createdAt: new Date().toISOString(),
+    state: 'queued',
+  }
   await putSend(user.id, request)
   // Started here so a post doesn't wait for the first poll; the poll starts one too if
   // this didn't take.

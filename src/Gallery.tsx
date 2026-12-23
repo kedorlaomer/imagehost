@@ -40,8 +40,10 @@ interface PostItem {
   /** Who it goes to, as the picker named it. */
   to: string
   count: number
+  /** Whether a message went along with the media. */
+  text?: boolean
   state: SendRequest['state']
-  /** How many of them arrived, once the post is over. */
+  /** How much of it arrived, once the post is over. */
   sent?: number
   error?: string
 }
@@ -56,13 +58,17 @@ const POST_GIVE_UP_MS = 5 * 60 * 1000
 
 /** What a post is up to, in words. */
 function postLine(post: PostItem): string {
-  const items = `${post.count} item${post.count === 1 ? '' : 's'}`
+  const items = `${post.count} item${post.count === 1 ? '' : 's'}${post.text ? ' and a message' : ''}`
   const to = `to ${post.to}`
   if (post.state === 'queued') return `Posting ${items} ${to} — waiting for your WhatsApp connection`
   if (post.state === 'sending') return `Posting ${items} ${to}…`
   if (post.state === 'sent') return `Posted ${items} ${to}`
   return `Posted ${post.sent ?? 0} of ${items} ${to}${post.error ? ` · ${post.error}` : ''}`
 }
+
+/** How much of a post arrived: the media, and the message when there was one. */
+const landedOf = (request: SendRequest) =>
+  (request.results?.filter((r) => r.sent).length ?? 0) + (request.textResult?.sent ? 1 : 0)
 
 async function deleteMedia(item: Item): Promise<void> {
   const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
@@ -145,7 +151,7 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
             setPosts((list) =>
               list.map((p) =>
                 p.key === key
-                  ? { ...p, state: request.state, sent: request.results?.filter((r) => r.sent).length, error: request.error }
+                  ? { ...p, state: request.state, sent: landedOf(request), error: request.error }
                   : p,
               ),
             )
@@ -264,17 +270,23 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
   }
 
   /** Queues the post the picker chose, and starts watching it on its way. */
-  async function startPost(chat: string) {
+  async function startPost(chat: string, message: string) {
     const media = postable
     const to = chats?.find((c) => c.jid === chat)
     setSendError(undefined)
     setPosting(null)
     try {
-      const request = await postMedia(chat, media)
+      const request = await postMedia(chat, media, message || undefined)
       queuedAt.current.set(request.id, Date.now())
       setPosts((list) => [
         ...list,
-        { key: request.id, to: to ? chatName(to) : `+${chat.split('@')[0]}`, count: media.length, state: request.state },
+        {
+          key: request.id,
+          to: to ? chatName(to) : `+${chat.split('@')[0]}`,
+          count: media.length,
+          text: !!message,
+          state: request.state,
+        },
       ])
     } catch (e) {
       setSendError((e as Error).message)

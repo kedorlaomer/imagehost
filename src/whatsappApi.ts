@@ -25,8 +25,11 @@ export async function loadChats(): Promise<WhatsAppChat[] | null> {
 
 /** Queues a post of gallery media to one chat. Nothing has gone out yet: the account's
  * WhatsApp connection sends it, in the sync run that holds it. */
-export function postMedia(chat: string, media: OutboundMedia[]): Promise<SendRequest> {
-  return api<SendRequest>('/api/whatsapp/send', { method: 'POST', body: JSON.stringify({ chat, media }) })
+export function postMedia(chat: string, media: OutboundMedia[], text?: string): Promise<SendRequest> {
+  return api<SendRequest>('/api/whatsapp/send', {
+    method: 'POST',
+    body: JSON.stringify({ chat, media, ...(text ? { text } : {}) }),
+  })
 }
 
 /** What became of one post. The browser asks again until it is `sent` or `failed`. */
