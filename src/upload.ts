@@ -17,6 +17,8 @@ const MAX_WAIT_MS = 30_000
 /** A login renewed this often for one request without being accepted won't be. */
 const MAX_RENEWALS = 3
 const THUMBNAIL_EDGE = 480
+/** A video that hasn't produced a frame by then (a stuck decoder or download, say) is given up on. */
+const VIDEO_PREVIEW_MS = 20_000
 
 export class UploadError extends Error {
   constructor(
@@ -147,27 +149,34 @@ export async function videoPreviewOf(url: string): Promise<Preview> {
   video.muted = true
   video.playsInline = true
   video.preload = 'auto'
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The video took too long to load')), VIDEO_PREVIEW_MS)
+  })
   try {
-    await new Promise<void>((resolve, reject) => {
+    const loaded = new Promise<void>((resolve, reject) => {
       video.onloadeddata = () => resolve()
       video.onerror = () => reject(new Error('Browser cannot decode this video'))
       video.src = url
     })
+    await Promise.race([loaded, tooLate])
     const { videoWidth: width, videoHeight: height, duration } = video
     // Seek a little way in to skip black first frames.
-    await new Promise<void>((resolve) => {
+    const seeked = new Promise<void>((resolve) => {
       video.onseeked = () => resolve()
       video.currentTime = Math.min(1, duration / 4 || 0)
     })
+    await Promise.race([seeked, tooLate])
     return { thumbnail: await drawThumbnail(video, width, height), width, height, duration }
   } finally {
+    clearTimeout(timer)
     // Lets the browser drop the buffered video at once.
     video.removeAttribute('src')
     video.load()
   }
 }
 
-/** A thumbnail is nice to have; a file the browser can't decode is still uploaded. */
+/** A thumbnail is nice to have; a file the browser can't decode, or not in time, is still uploaded. */
 async function preview(file: File, kind: MediaKind): Promise<Preview> {
   try {
     return await (kind === 'image' ? imagePreview(file) : videoPreview(file))

@@ -110,6 +110,7 @@ chunks. An upload goes through these steps:
 
 1. `POST /api/uploads` creates a record (metadata only).
 2. `PUT …/thumbnail` sends a thumbnail that the browser rendered itself (WebP, or JPEG where WebP is unavailable).
+   A video that yields no frame within 20 seconds goes without.
 3. `PUT …/chunks/:index` sends the chunks, three at a time, with retries.
 4. `POST …/complete` marks the upload ready.
 

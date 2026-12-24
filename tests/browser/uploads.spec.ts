@@ -49,6 +49,20 @@ test('photos and videos show up with thumbnail, size and length', async ({ open,
   await expect(tiles(page)).toHaveCount(2)
 })
 
+test('a video the browser never loads is uploaded without a thumbnail', async ({ open, page, site }) => {
+  // Neither loaded nor refused, which is all the page gets to see of a decoder that is stuck.
+  await page.addInitScript(() => Object.defineProperty(HTMLMediaElement.prototype, 'src', { set() {} }))
+  await page.clock.install()
+  await open(site.alice)
+  await choose(page, 'film.webm')
+  await expect(uploads(page)).toHaveCount(1)
+  await page.clock.runFor(21_000)
+  await expect(tiles(page)).toHaveCount(1)
+  await expect(uploads(page)).toHaveCount(0)
+  const [{ record }] = await site.storage.listReadyRecords()
+  expect(record).toMatchObject({ name: 'film.webm', status: 'ready', hasThumbnail: false })
+})
+
 test('files can be dropped onto the gallery', async ({ open, site }) => {
   const page = await open(site.alice)
   const bytes = (await readFile(file('portrait.png'))).toString('base64')

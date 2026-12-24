@@ -29,8 +29,6 @@ const RELOAD_MS = 15_000
 const PARALLEL_IMPORTS = 3
 /** Stands in for the gallery id of an item not yet in My media while its labels are picked. */
 const PLACEHOLDER = 'whatsapp:'
-/** A video that hasn't produced a frame by then (a stalled download, say) is given up on. */
-const RENDER_TIMEOUT_MS = 20_000
 
 // Videos that came without a thumbnail get one rendered here, from a frame of the video,
 // once their tile is on screen. It is shown at once and stored for next time.
@@ -43,8 +41,7 @@ function renderVideoThumbnail(item: WhatsAppItem): Promise<string | null> {
     // One at a time: each render loads the start of a video.
     result = rendering.then(async () => {
       try {
-        const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out')), RENDER_TIMEOUT_MS))
-        const { thumbnail } = await Promise.race([videoPreviewOf(whatsAppItemUrl(item, 'content')), timeout])
+        const { thumbnail } = await videoPreviewOf(whatsAppItemUrl(item, 'content'))
         if (!thumbnail) return null
         // Storing it is best-effort; the tile shows it either way.
         void fetch(whatsAppItemUrl(item, 'video-thumbnail'), {
