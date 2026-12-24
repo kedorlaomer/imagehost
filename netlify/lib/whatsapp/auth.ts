@@ -1,5 +1,5 @@
 import { BufferJSON, initAuthCreds, proto, type AuthenticationCreds, type AuthenticationState, type SignalDataTypeMap } from 'baileys'
-import { authStore, deletePrefix, seal, unseal } from './store'
+import { authStore, deletePrefix, deleteSession, seal, unseal, writeAll } from './store'
 
 // Baileys keeps thousands of small Signal records (pre-keys, sessions, message secrets).
 // One blob each would be slow on a function's first connect, so each key type is split
@@ -49,8 +49,10 @@ export const isPaired = (creds: AuthenticationCreds) => !!creds.me?.id && !!cred
 export interface BlobAuthState {
   state: AuthenticationState
   saveCreds: () => Promise<void>
-  /** Writes every changed shard now. */
+  /** Writes every changed shard now. Those that can't be written are kept for the next time. */
   flush: () => Promise<void>
+  /** Deletes the session for good: whatever is still to be written, or changes later, is not. */
+  discard: () => Promise<void>
 }
 
 export async function blobAuthState(userId: string): Promise<BlobAuthState> {
@@ -58,7 +60,15 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
   const shards = new Map<string, Promise<Shard>>()
   const dirty = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
-  let writing = Promise.resolve()
+  let discarded = false
+  let writing: Promise<unknown> = Promise.resolve()
+
+  /** Writes one after another, so a slow write can't be overtaken by a later one. */
+  const inTurn = (write: () => Promise<void>): Promise<void> => {
+    const next = writing.then(() => (discarded ? undefined : write()))
+    writing = next.catch(() => {})
+    return next
+  }
 
   const load = (type: KeyType, shard: number) => {
     const key = shardKey(userId, type, shard)
@@ -70,14 +80,21 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
     return loaded
   }
 
-  const flush = async () => {
+  const flush = () => {
     clearTimeout(timer)
     timer = undefined
-    const keys = [...dirty]
-    dirty.clear()
-    // Writes are chained so a slow flush can't be overtaken by a later one.
-    writing = writing.then(() => Promise.all(keys.map(async (key) => writeSealed(key, await shards.get(key)!))).then(() => {}))
+    return inTurn(async () => {
+      const keys = [...dirty]
+      dirty.clear()
+      await writeAll(keys, async (key) => writeSealed(key, await shards.get(key)!), (key) => dirty.add(key))
+    })
+  }
+
+  const discard = async () => {
+    discarded = true
+    clearTimeout(timer)
     await writing
+    await deleteSession(userId)
   }
 
   const state: AuthenticationState = {
@@ -125,5 +142,5 @@ export async function blobAuthState(userId: string): Promise<BlobAuthState> {
     },
   }
 
-  return { state, saveCreds: () => writeSealed(credsKey(userId), creds), flush }
+  return { state, saveCreds: () => inTurn(() => writeSealed(credsKey(userId), creds)), flush, discard }
 }

@@ -178,6 +178,17 @@ export async function eachLimited<T>(items: T[], fn: (item: T) => Promise<unknow
   for (let i = 0; i < items.length; i += CONCURRENCY) await Promise.all(items.slice(i, i + CONCURRENCY).map(fn))
 }
 
+/**
+ * Writes all of `items` at once. Those that fail are passed to `keep`, to be written another
+ * time; only when every write is over does the first failure throw.
+ */
+export async function writeAll<T>(items: T[], write: (item: T) => Promise<unknown>, keep: (item: T) => void): Promise<void> {
+  const results = await Promise.allSettled(items.map(write))
+  results.forEach((result, i) => result.status === 'rejected' && keep(items[i]))
+  const failure = results.find((result) => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
 /** Deletes every blob under `prefix` in `store`. */
 export async function deletePrefix(store: Store, prefix: string): Promise<void> {
   for await (const page of store.list({ prefix, paginate: true })) {

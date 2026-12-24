@@ -31,7 +31,7 @@ import {
   type WhatsAppFailure,
   type WhatsAppItem,
 } from '../../../shared/whatsapp'
-import { blobAuthState, isPaired } from './auth'
+import { blobAuthState, isPaired, type BlobAuthState } from './auth'
 import { postToChat } from './outbound'
 import { copyOf, decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
 import {
@@ -50,10 +50,10 @@ import {
   readIndexed,
   shardKey,
   updateState,
+  writeAll,
   waDataPrefix,
   waDataStore,
   deletePrefix,
-  deleteSession,
   type LinkState,
   type StoredMessage,
 } from './store'
@@ -162,6 +162,7 @@ class Index {
   /** Where each name comes from. Names stored before this was kept count as push names. */
   private nameSources: Record<string, NameSource> = {}
   private namesDirty = false
+  private chatsDirty = false
   /** Item ids whose media still needs downloading, oldest-known first. */
   readonly queue: string[] = []
   private queued = new Set<string>()
@@ -293,14 +294,24 @@ class Index {
     const store = indexStore()
     const months = [...this.dirty]
     this.dirty.clear()
-    await Promise.all(months.map((m) => store.setJSON(shardKey(this.userId, m), [...this.shards.get(m)!.values()])))
-    if (months.length > 0) await store.setJSON(`${this.userId}/chats`, this.chats())
+    if (months.length > 0) this.chatsDirty = true
+    await writeAll(
+      months,
+      (m) => store.setJSON(shardKey(this.userId, m), [...this.shards.get(m)!.values()]),
+      (m) => this.dirty.add(m),
+    )
+    if (this.chatsDirty) {
+      this.chatsDirty = false
+      await writeAll([this.chats()], (chats) => store.setJSON(`${this.userId}/chats`, chats), () => (this.chatsDirty = true))
+    }
     if (this.namesDirty) {
       this.namesDirty = false
-      await Promise.all([
-        store.setJSON(`${this.userId}/names`, this.names),
-        store.setJSON(`${this.userId}/name-sources`, this.nameSources),
-      ])
+      const names = { names: this.names, 'name-sources': this.nameSources }
+      await writeAll(
+        Object.entries(names),
+        ([name, value]) => store.setJSON(`${this.userId}/${name}`, value),
+        () => (this.namesDirty = true),
+      )
     }
   }
 
@@ -1093,7 +1104,7 @@ export async function run(options: RunOptions): Promise<void> {
         await ifHolding(userId, runId, (s) =>
           s.phase === 'unlinking' ? s : { ...s, phase: s.linkedAt ? 'logged-out' : 'unlinked', qr: undefined, pairingCode: undefined },
         )
-        await deleteSession(userId)
+        await auth.discard()
         return finish('logged out')
       }
       if (reason === DisconnectReason.connectionReplaced) return finish('another connection took over')
@@ -1126,6 +1137,7 @@ export async function run(options: RunOptions): Promise<void> {
       // Still connected, so the device can be logged out right here.
       if (sock && !closed) await sock.logout().catch((e) => log(userId, 'logout failed', e))
       sock?.end(undefined)
+      await auth.discard()
       await deleteEverything(userId)
       log(userId, 'unlinked and deleted')
     } else {
@@ -1134,7 +1146,7 @@ export async function run(options: RunOptions): Promise<void> {
       await auth.saveCreds().catch(() => {})
       await settleTouched()
       await index.flush().catch((e) => log(userId, 'final index flush failed', e))
-      if (!lost) await release(userId, runId, index.pending, index.waitingCount)
+      if (!lost) await release(userId, runId, auth, index.pending, index.waitingCount)
     }
     log(userId, `run ended after ${Math.round((Date.now() - started) / 1000)} s`)
   }
@@ -1144,7 +1156,7 @@ export async function run(options: RunOptions): Promise<void> {
  * Lets go of the lease. A pairing that never completed leaves nothing worth keeping
  * but its error message, which the tab shows next to the link button.
  */
-async function release(userId: string, runId: string, pending: number, waiting: number): Promise<void> {
+async function release(userId: string, runId: string, auth: BlobAuthState, pending: number, waiting: number): Promise<void> {
   const held = await ifHolding(userId, runId, ({ runId: _, leaseUntil: __, triggeredAt: ___, ...s }) => ({
     ...s,
     qr: undefined,
@@ -1157,6 +1169,7 @@ async function release(userId: string, runId: string, pending: number, waiting: 
   if (!held) return
   const { state: after } = await getState(userId)
   if (after.phase === 'unlinked') {
+    await auth.discard()
     await deleteEverything(userId)
     if (after.error) await stateStore().setJSON(userId, { phase: 'unlinked', error: after.error } satisfies LinkState)
   }
@@ -1186,6 +1199,7 @@ async function unlink(userId: string): Promise<void> {
       })
       sock.end(undefined)
     }
+    await auth.discard()
   } catch (e) {
     // The device may already be gone on the phone; deleting is what matters.
     log(userId, 'logout during unlink failed', e)

@@ -388,15 +388,18 @@ describe('copies of the same media', () => {
   })
 })
 
-// Known bug: a month counts as written before it is. If writing fails for good, its new items
-// are missing from the list until something else in that month changes.
-it.fails('writes the list again after storage was down', async () => {
-  arrive(message(image(await putOnServers(someBytes(50)))))
+it.each(['items/2026-04', 'chats', 'names', 'name-sources'])('writes %s again after storage was down', async (name) => {
+  arrive(message(image(await putOnServers(someBytes(50))), { pushName: 'Mum' }))
   let down = 0
   network.beforeStorage = ({ method, store, key }) => {
-    if (method === 'PUT' && store === 'whatsapp-index' && key.includes('/items/')) throw new Error(`down ${++down}`)
+    if (method === 'PUT' && store === 'whatsapp-index' && key.endsWith(name)) throw new Error(`down ${++down}`)
   }
   await pass(MINUTE)
+  expect(down).toBeGreaterThan(0)
+  const stored = () => indexStore().get(`${alice.id}/${name}`, { type: 'json' })
+  expect(await stored()).toBeNull()
   network.beforeStorage = null
-  await until(async () => (await items()).length === 1, 3 * MINUTE)
+  await until(stored, MINUTE)
+  expect((await only()).state).toBe('ready')
+  expect(await names()).toEqual({ [MUM]: 'Mum' })
 })

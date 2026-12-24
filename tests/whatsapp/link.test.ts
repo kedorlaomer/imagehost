@@ -125,13 +125,34 @@ describe('the session', () => {
     expect((await items()).map((i) => i.state)).toEqual(['ready'])
   })
 
-  // Known bug: the session is deleted, but the end of the run saves the credentials again.
-  it.fails('leaves no credentials behind when the phone removes the device', async () => {
+  it('leaves nothing behind when the phone removes the device', async () => {
     await linked()
     const run = await connect()
+    const { keys } = socket().authState
+    await keys.set({ session: { a: Buffer.from('a') } })
+    socket().emit('creds.update', {})
     socket().close(DisconnectReason.loggedOut)
     await until(() => run.ended)
+    // Baileys may still have something to say.
+    socket().emit('creds.update', {})
+    await keys.set({ session: { b: Buffer.from('b') } })
+    await pass(10 * SECOND)
     expect((await authStore().list()).blobs).toEqual([])
+  })
+
+  it('is written completely once storage works again', async () => {
+    await linked()
+    const auth = await blobAuthState(alice.id)
+    network.beforeStorage = ({ method, store }) => {
+      if (method === 'PUT' && store === 'whatsapp-auth') throw new Error('storage is down')
+    }
+    await auth.state.keys.set({ session: { early: Buffer.from('early') } })
+    await pass(MINUTE)
+    network.beforeStorage = null
+    await auth.state.keys.set({ session: { late: Buffer.from('late') } })
+    await auth.flush()
+    const read = await (await blobAuthState(alice.id)).state.keys.get('session', ['early', 'late'])
+    expect(Object.keys(read).sort()).toEqual(['early', 'late'])
   })
 })
 
@@ -144,7 +165,14 @@ describe('unlinking', () => {
     arrive(message(image(await putOnServers(someBytes(50)))))
     await synced(1)
     await change({ phase: 'unlinking' })
+    // Still to be written when everything is deleted.
+    const { logout, authState } = socket()
+    socket().logout = async () => {
+      await authState.keys.set({ session: { a: Buffer.from('a') } })
+      await logout()
+    }
     await until(() => run.ended)
+    await pass(10 * SECOND)
     expect(socket().loggedOut).toBe(true)
     expect(await keysOf(alice)).toEqual([])
     expect(await keysOf(bob)).toHaveLength(bobs)
@@ -156,9 +184,13 @@ describe('unlinking', () => {
     ['does not wait for a connection for ever', () => {}, false],
   ])('%s', async (_, then, loggedOut) => {
     await linked({ phase: 'unlinking' })
-    connecting.then = then
+    connecting.then = (s) => {
+      void s.authState.keys.set({ session: { a: Buffer.from('a') } })
+      then(s)
+    }
     const run = startRun()
     expect(await until(() => run.ended)).toBeLessThanOrEqual(21 * SECOND)
+    await pass(10 * SECOND)
     expect(socket().loggedOut).toBe(loggedOut)
     expect(await keysOf(alice)).toEqual([])
   })
