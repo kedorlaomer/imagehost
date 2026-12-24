@@ -23,7 +23,7 @@ export async function loadChats(): Promise<WhatsAppChat[] | null> {
   return linked ? chats : null
 }
 
-/** Queues a post of gallery media to one chat. Nothing has gone out yet: the account's
+/** Queues a post of gallery media or WhatsApp items to one chat. Nothing has gone out yet: the account's
  * WhatsApp connection sends it, in the sync run that holds it. */
 export function postMedia(chat: string, media: OutboundMedia[], text?: string): Promise<SendRequest> {
   return api<SendRequest>('/api/whatsapp/send', {

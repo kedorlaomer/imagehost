@@ -322,6 +322,13 @@ header .user img {
   white-space: nowrap;
 }
 
+/* What became of a post is worth reading in full, on a phone too. */
+.posts .name {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .uploads li.failed .name,
 .posts li.failed .name {
   color: var(--danger);
@@ -988,6 +995,14 @@ textarea {
 .lightbox img.preview {
   filter: blur(2px);
   opacity: 0.6;
+}
+
+.lightbox figcaption .post {
+  flex-basis: 100%;
+}
+
+.lightbox figcaption .post.failed {
+  color: #ff8a8a;
 }
 
 .lightbox figcaption .caption {

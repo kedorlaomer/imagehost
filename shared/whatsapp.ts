@@ -139,18 +139,25 @@ export function isImportable(item: Pick<WhatsAppItem, 'state' | 'type' | 'kind' 
  */
 export const MAX_OUTBOUND_IMAGE_BYTES = 16 * 1024 * 1024
 export const MAX_OUTBOUND_VIDEO_BYTES = 64 * 1024 * 1024
+/** Audio came from WhatsApp in the first place; this only keeps a run from holding too much at once. */
+export const MAX_OUTBOUND_AUDIO_BYTES = 64 * 1024 * 1024
 /** How much a post may say along with its media: what WhatsApp documents for a caption. */
 export const MAX_OUTBOUND_TEXT = 1024
 
-/** Media posted to a chat from the gallery, named by its uploader as well as its id. */
+/**
+ * Media posted to a chat: from the gallery, named by its uploader as well as its id, or
+ * from the sender's own WhatsApp tab, named by its item id and month.
+ */
 export interface OutboundMedia {
-  /** Uploader of the media; absent for the sender's own. */
+  /** Uploader of gallery media; absent for the sender's own. */
   owner?: string
   id: string
+  /** Only on WhatsApp items: the month (YYYY-MM) that locates the item in the index. */
+  month?: string
 }
 
 /**
- * A post of gallery media to one chat, queued for the account's WhatsApp connection.
+ * A post of media to one chat, queued for the account's WhatsApp connection.
  * The browser posts it and watches it; the sync run sends it and writes what happened
  * back, so the two never have to hold a connection between them.
  */

@@ -957,7 +957,7 @@ export async function run(options: RunOptions): Promise<void> {
   let sending = false
 
   /**
-   * Posts the gallery media the browser queued to the chats it chose. Only this run is
+   * Posts the media the browser queued to the chats it chose. Only this run is
    * connected, so only it can send; a post left behind by a run that died is taken up
    * again once it looks stale.
    */

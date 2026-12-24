@@ -48,8 +48,9 @@ export function Lightbox({
       else if (e.key === 'ArrowLeft') onStep(-1)
       else if (e.key === 'ArrowRight') onStep(1)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // On the way down, before a dialog has closed on the same Escape and can't be seen any more.
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [flippable, onStep, onClose])
 
   function onTouchStart(e: TouchEvent) {

@@ -2,7 +2,8 @@ import type { Config } from '@netlify/functions'
 import { MAX_OUTBOUND_TEXT, type OutboundMedia, type SendRequest } from '../../shared/whatsapp'
 import { checkOrigin, error, isAdmin, json, readJson, requireUser } from '../lib/http'
 import { isMediaId, isOwnerId } from '../lib/storage'
-import { getState, newSendId, putSend } from '../lib/whatsapp/store'
+import { isMonth } from '../lib/whatsapp/items'
+import { getState, isItemId, newSendId, putSend } from '../lib/whatsapp/store'
 import { ensureRun } from '../lib/whatsapp/trigger'
 
 /** More than this at once is more than anyone means to post in one go. */
@@ -24,7 +25,7 @@ function recipientOf(value: unknown): string | null {
   return NUMBER.test(digits) ? `${digits}@s.whatsapp.net` : null
 }
 
-// Posts gallery media to one chat. Nothing is sent here: the request is queued and the
+// Posts gallery media or WhatsApp items to one chat. Nothing is sent here: the request is queued and the
 // account's sync run, which is what holds the WhatsApp connection, sends it (see
 // lib/whatsapp/outbound.ts). The browser watches it at /api/whatsapp/send/:id.
 export default async (req: Request) => {
@@ -42,11 +43,17 @@ export default async (req: Request) => {
   const typed = typeof body.text === 'string' ? body.text.trim() : ''
   if (typed.length > MAX_OUTBOUND_TEXT) return error(400, `A message is at most ${MAX_OUTBOUND_TEXT} characters`)
 
-  if (!Array.isArray(body.media) || body.media.length === 0) return error(400, 'Choose at least one photo or video')
+  if (!Array.isArray(body.media) || body.media.length === 0) return error(400, 'Choose at least one item')
   if (body.media.length > MAX_ITEMS) return error(400, `At most ${MAX_ITEMS} items at a time`)
   const media: OutboundMedia[] = []
   for (const entry of body.media) {
-    const { owner, id } = (entry ?? {}) as { owner?: unknown; id?: unknown }
+    const { owner, id, month } = (entry ?? {}) as { owner?: unknown; id?: unknown; month?: unknown }
+    // A WhatsApp item names no owner: it is only ever looked up among the sender's own.
+    if (month !== undefined) {
+      if (!isMonth(month) || !isItemId(id as string) || owner !== undefined) return error(400, 'Unknown media')
+      media.push({ id: id as string, month })
+      continue
+    }
     const uploader = typeof owner === 'string' ? owner : undefined
     if (!isMediaId(id as string) || (uploader !== undefined && !isOwnerId(uploader))) {
       return error(400, 'Unknown media')

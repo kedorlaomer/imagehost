@@ -13,19 +13,25 @@ import { useVisibleArea } from './useVisibleArea'
 export function SendPicker({
   chats,
   count,
+  caption = '',
+  captionable = true,
   onSend,
   onClose,
 }: {
   chats: WhatsAppChat[]
   /** How much is going, for the heading. */
   count: number
+  /** What the caption field starts with: the caption the media came with. */
+  caption?: string
+  /** Audio has no caption on WhatsApp, so there is no field for one. */
+  captionable?: boolean
   /** Sends to a chat — a JID, or the digits of a number typed in — with the message. */
   onSend: (chat: string, message: string) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
   /** What is said along with the media; it may be left out. */
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(caption.slice(0, MAX_OUTBOUND_TEXT))
   const backdrop = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLUListElement>(null)
   useVisibleArea(backdrop)
@@ -92,13 +98,15 @@ export function SendPicker({
           {!wanted && chats.length === 0 && <li className="muted">No chats of yours yet.</li>}
           {wanted && shown.length === 0 && !typed && <li className="muted">No chat matches “{wanted}”.</li>}
         </ul>
-        <textarea
-          value={message}
-          maxLength={MAX_OUTBOUND_TEXT}
-          placeholder={count === 1 ? 'Caption (optional)' : 'Caption (optional, goes on the first item)'}
-          rows={2}
-          onChange={(e) => setMessage(e.target.value)}
-        />
+        {captionable && (
+          <textarea
+            value={message}
+            maxLength={MAX_OUTBOUND_TEXT}
+            placeholder={count === 1 ? 'Caption (optional)' : 'Caption (optional, goes on the first item)'}
+            rows={2}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+        )}
         <div className="actions">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel

@@ -4,6 +4,7 @@ import {
   isRetryable,
   jidLabel,
   whatsAppItemUrl,
+  type OutboundMedia,
   type WhatsAppChat,
   type WhatsAppItem,
   type WhatsAppKind,
@@ -14,6 +15,8 @@ import { formatBytes } from '../shared/media'
 import { ChatPicker, chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
+import { PostList, PostNote, usePosts } from './Posts'
+import { SendPicker } from './SendPicker'
 import { labelApi, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
 import { videoPreviewOf } from './upload'
@@ -134,12 +137,12 @@ export function WhatsApp() {
       {statusError && <p className="error">{statusError}</p>}
       {status.phase === 'unlinked' && <LinkForm status={status} onStarted={reload} />}
       {status.phase === 'pairing' && <Pairing status={status} onCancel={reload} />}
-      {status.phase === 'pairing' && status.linkedAt && <Media running={false} />}
+      {status.phase === 'pairing' && status.linkedAt && <Media running={false} linked={false} />}
       {status.phase === 'unlinking' && <p className="muted">Unlinking and deleting your WhatsApp media…</p>}
       {(status.phase === 'linked' || status.phase === 'logged-out') && (
         <>
           <LinkBar status={status} onChange={reload} />
-          <Media running={status.running} />
+          <Media running={status.running} linked={status.phase === 'linked'} />
         </>
       )}
     </section>
@@ -288,7 +291,17 @@ function LinkBar({ status, onChange }: { status: WhatsAppStatus; onChange: () =>
 
 type View = 'statuses' | 'chats'
 
-function Media({ running }: { running: boolean }) {
+/** How an item is named in a post. */
+const outboundOf = (item: WhatsAppItem): OutboundMedia => ({ id: item.id, month: item.sentAt.slice(0, 7) })
+
+function Media({
+  running,
+  linked,
+}: {
+  running: boolean
+  /** Whether anything can be posted; the media stays here without a link, too. */
+  linked: boolean
+}) {
   const [view, setView] = useState<View>('chats')
   const [chat, setChat] = useState('')
   const [kind, setKind] = useState<'' | WhatsAppKind>('')
@@ -307,6 +320,9 @@ function Media({ running }: { running: boolean }) {
   const [importError, setImportError] = useState<string>()
   /** Items whose labels are being edited. */
   const [labelling, setLabelling] = useState<WhatsAppItem[] | null>(null)
+  /** The item a chat is being picked for. */
+  const [posting, setPosting] = useState<WhatsAppItem | null>(null)
+  const posts = usePosts()
   const { labels, error: labelError, setError: setLabelError, run } = useLabels()
   const query = `view=${view}${chat && view === 'chats' ? `&chat=${encodeURIComponent(chat)}` : ''}${kind ? `&kind=${kind}` : ''}`
   const loaded = useRef(0)
@@ -507,6 +523,7 @@ function Media({ running }: { running: boolean }) {
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
+      <PostList posts={posts} />
       {importError && !labelling && <p className="error">{importError}</p>}
       {labelError && !labelling && <p className="error">{labelError}</p>}
       {items === null && !error && <p className="muted">Loading…</p>}
@@ -552,6 +569,8 @@ function Media({ running }: { running: boolean }) {
           onChange={update}
           labelNames={selected.importedAs ? labelsOf.get(selected.importedAs) : undefined}
           onLabel={labels ? () => setLabelling([selected]) : undefined}
+          onSend={linked ? () => setPosting(selected) : undefined}
+          posts={posts}
         />
       )}
 
@@ -564,6 +583,21 @@ function Media({ running }: { running: boolean }) {
             setPickingChat(false)
           }}
           onClose={() => setPickingChat(false)}
+        />
+      )}
+
+      {posting && (
+        <SendPicker
+          chats={chats}
+          count={1}
+          caption={posting.caption}
+          captionable={posting.kind !== 'audio'}
+          onSend={(jid, message) => {
+            const to = chats.find((c) => c.jid === jid)
+            setPosting(null)
+            void posts.start(jid, to && chatName(to), [outboundOf(posting)], message)
+          }}
+          onClose={() => setPosting(null)}
         />
       )}
 
@@ -686,6 +720,8 @@ function Viewer({
   onChange,
   labelNames,
   onLabel,
+  onSend,
+  posts,
 }: {
   item: WhatsAppItem
   /** Everything the lightbox can flip to; the ones next to `item` are loaded ahead of a swipe. */
@@ -700,6 +736,9 @@ function Viewer({
   labelNames?: string[]
   /** Opens the label picker; absent until the labels have loaded. */
   onLabel?: () => void
+  /** Opens the picker of a chat to send the item to; absent without a link. */
+  onSend?: () => void
+  posts: ReturnType<typeof usePosts>
 }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
@@ -806,6 +845,12 @@ function Viewer({
             </button>
           </span>
         )}
+        {item.state === 'ready' && onSend && (
+          <button className="link" onClick={onSend}>
+            Send to WhatsApp…
+          </button>
+        )}
+        <PostNote posts={posts} media={outboundOf(item)} />
         {message && <span className="notice">{message}</span>}
       </figcaption>
     </Lightbox>

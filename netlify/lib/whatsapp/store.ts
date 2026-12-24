@@ -14,7 +14,7 @@ import { writeIfUnchanged } from '../storage'
 //                     `${user}/names`                   Record<jid, display name>
 //                     `${user}/name-sources`            Record<jid, where the name comes from>
 //                     `${user}/imports/${item}/${media}` empty; the item was copied to gallery media `media`
-//                     `${user}/sends/${request}`          SendRequest, a post of gallery media to a chat
+//                     `${user}/sends/${request}`          SendRequest, a post of media to a chat
 //   whatsapp-messages `${user}/${item}`                 StoredMessage, what's needed to download
 //   whatsapp-data     `${user}/${item}/chunk/N`, `${user}/${item}/thumbnail`
 //

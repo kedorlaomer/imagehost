@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { newSendId, putSend, readSend } from '../../netlify/lib/whatsapp/store'
+import { newSendId, putSend, readSend, waChunkKey, waDataStore } from '../../netlify/lib/whatsapp/store'
 import { dataStore, deleteMedia } from '../../netlify/lib/storage'
 import { MAX_OUTBOUND_VIDEO_BYTES, type SendRequest } from '../../shared/whatsapp'
 import { largeVideo, pictureCount, someBytes, upload } from '../support/media'
 import { alice, bob } from '../support/site'
-import { arrive, change, connect, GROUP, image, linked, message, MINUTE, MUM, pass, putOnServers, SECOND, socket, START, stateOf, STATUS, synced, until } from '../support/whatsapp'
+import { arrive, audio, change, connect, GROUP, image, items, linked, message, MINUTE, MUM, pass, putOnServers, SECOND, socket, START, stateOf, STATUS, synced, until } from '../support/whatsapp'
 
 async function queue(media: SendRequest['media'], more: Partial<SendRequest> = {}): Promise<string> {
   const id = newSendId()
@@ -102,6 +102,46 @@ describe('sending', () => {
     const id = await queue([{ id: mediaId }])
     await finished(id)
     expect(await request(id)).toMatchObject({ state: 'failed', error })
+    expect(socket().sent).toEqual([])
+  })
+
+  it('sends items of the WhatsApp tab from where they are stored', async () => {
+    const [photo, note] = [someBytes(500), someBytes(300)]
+    await linked()
+    await connect()
+    arrive(
+      message(image(await putOnServers(photo), { caption: 'Theirs' }), { chat: STATUS, from: MUM }),
+      message(audio(await putOnServers(note, 'audio'), { ptt: true, seconds: 7 })),
+    )
+    await synced(2)
+    const all = await items()
+    const named = (kind: string) => all.filter((i) => i.kind === kind).map((i) => ({ id: i.id, month: i.sentAt.slice(0, 7) }))[0]
+    // The caption passes over the voice note, which can't have one.
+    const id = await queue([named('audio'), named('image')], { chat: GROUP, text: 'Mine' })
+    await finished(id)
+    expect((await request(id)).state).toBe('sent')
+    const [first, second] = socket().sent.map((s) => s.content as Record<string, unknown>)
+    expect(first).toMatchObject({ mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 7 })
+    expect(first).not.toHaveProperty('caption')
+    expect((first.audio as Buffer).equals(note)).toBe(true)
+    expect(second).toMatchObject({ mimetype: 'image/jpeg', caption: 'Mine' })
+    expect((second.image as Buffer).equals(photo)).toBe(true)
+  })
+
+  it("does not send a WhatsApp item that isn't there, or has lost its file", async () => {
+    await linked()
+    await connect()
+    arrive(message(image(await putOnServers(someBytes(9)))))
+    await synced(1)
+    const [item] = await items()
+    const month = item.sentAt.slice(0, 7)
+    await waDataStore().delete(waChunkKey(alice.id, item.id, 0))
+    const id = await queue([{ id: 'f'.repeat(32), month }, { id: item.id, month }])
+    await finished(id)
+    expect((await request(id)).results).toMatchObject([
+      { sent: false, error: 'This media is no longer on the WhatsApp tab' },
+      { sent: false, error: 'The file is missing a part and cannot be sent' },
+    ])
     expect(socket().sent).toEqual([])
   })
 

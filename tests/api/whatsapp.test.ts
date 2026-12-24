@@ -358,6 +358,14 @@ describe('sending', () => {
     expect((await call(bob, 'GET', `/api/whatsapp/send/${request.id}`)).status).toBe(404)
   })
 
+  it('queues an item of the WhatsApp tab', async () => {
+    await setState({})
+    const media = [{ id: itemId(1), month: '2026-04' }]
+    const res = await send({ media })
+    expect(res.status).toBe(202)
+    expect(await res.json()).toMatchObject({ media, state: 'queued' })
+  })
+
   it('takes a chat, or a number in any spelling', async () => {
     await setState({})
     const { id } = await upload(alice)
@@ -372,6 +380,9 @@ describe('sending', () => {
     ['a number that is too short', { chat: '123456' }],
     ['no media', { media: [] }],
     ['media that is no media', { media: [{ id: '../x' }] }],
+    ['a WhatsApp item without a real month', { media: [{ id: itemId(1), month: '../2026' }] }],
+    ['a WhatsApp item that is none', { media: [{ id: '00my1cn1qp90f23ff855057bfe', month: '2026-04' }] }],
+    ["somebody else's WhatsApp item", { media: [{ owner: bob.id, id: itemId(1), month: '2026-04' }] }],
     ['more than 50 items', { media: Array(51).fill({ id: '00my1cn1qp90f23ff855057bfe' }) }],
     ['a caption that is too long', { text: 'x'.repeat(MAX_OUTBOUND_TEXT + 1) }],
   ])('refuses %s', async (_, json) => {

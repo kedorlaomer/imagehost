@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { formatBytes, IMAGE_TYPES, ownerLabel, VIDEO_TYPES, type MediaOwner, type MediaRecord } from '../shared/media'
-import type { OutboundMedia, SendRequest, WhatsAppChat } from '../shared/whatsapp'
+import type { OutboundMedia, WhatsAppChat } from '../shared/whatsapp'
 import { chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
+import { PostList, PostNote, usePosts } from './Posts'
 import { SendPicker } from './SendPicker'
 import { adminLabelApi, labelApi, useAdminLabels, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
 import type { Uploads } from './useUploads'
-import { loadChats, postMedia, postStatus } from './whatsappApi'
+import { loadChats } from './whatsappApi'
 
 /** In the admin view every item carries its uploader; in the user's own view none does. */
 type Item = MediaRecord & { owner?: MediaOwner }
@@ -24,42 +25,13 @@ const itemUrl = (item: Item) =>
 const itemKey = (item: Item) => (item.owner ? `${item.owner.id}/${item.id}` : item.id)
 /** How a piece of media is named inside a label: by its uploader, or by nobody in one's own view. */
 const mediaKeyOf = (item: Item) => `${item.owner?.id ?? ''}/${item.id}`
+/** The same for the post route. */
+const outboundOf = (item: Item): OutboundMedia => ({ ...(item.owner ? { owner: item.owner.id } : {}), id: item.id })
 /** Anonymous uploads have no owner who could put a label on them. */
 const isSignedIn = (item: Item) => !!item.owner && !item.owner.anonymous
 
-/** A post of gallery media to a chat, on its way to or already at the chat. */
-interface PostItem {
-  key: string
-  /** Who it goes to, as the picker named it. */
-  to: string
-  count: number
-  /** Whether a message went along with the media, as its caption. */
-  text?: boolean
-  state: SendRequest['state']
-  /** How much of it arrived, once the post is over. */
-  sent?: number
-  error?: string
-}
-
 const ACCEPT = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',')
 const PARALLEL_DELETES = 4
-/** How often a post is asked about while it is on its way. */
-const POST_POLL_MS = 2000
-/** A post that is still queued after this long is given up on in the gallery; it stays queued. */
-const POST_GIVE_UP_MS = 5 * 60 * 1000
-
-/** What a post is up to, in words. */
-function postLine(post: PostItem): string {
-  const items = `${post.count} item${post.count === 1 ? '' : 's'}${post.text ? ' with a caption' : ''}`
-  const to = `to ${post.to}`
-  if (post.state === 'queued') return `Posting ${items} ${to} — waiting for your WhatsApp connection`
-  if (post.state === 'sending') return `Posting ${items} ${to}…`
-  if (post.state === 'sent') return `Posted ${items} ${to}`
-  return `Posted ${post.sent ?? 0} of ${items} ${to}${post.error ? ` · ${post.error}` : ''}`
-}
-
-/** How many of a post's items arrived. */
-const landedOf = (request: SendRequest) => request.results?.filter((r) => r.sent).length ?? 0
 
 async function deleteMedia(item: Item): Promise<void> {
   const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
@@ -90,8 +62,7 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
   const [chats, setChats] = useState<WhatsAppChat[] | null>(null)
   /** The keys of the media being posted, so the picker can be reopened on the same ones. */
   const [posting, setPosting] = useState<string[] | null>(null)
-  const [posts, setPosts] = useState<PostItem[]>([])
-  const [sendError, setSendError] = useState<string>()
+  const posts = usePosts()
 
   const load = useCallback(async () => {
     try {
@@ -125,47 +96,6 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
       .then(setChats)
       .catch(() => setChats(null))
   }, [])
-
-  // A post goes out in the account's sync run, which holds the WhatsApp connection and not
-  // this browser; it is asked about until it is over, then left to be dismissed.
-  /** When each post was queued, for the gallery to give up on one that never goes out. */
-  const queuedAt = useRef(new Map<string, number>())
-  const onTheWay = posts.filter((p) => p.state === 'queued' || p.state === 'sending').map((p) => p.key).join(',')
-  useEffect(() => {
-    if (!onTheWay) return
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'visible') return
-      for (const key of onTheWay.split(',')) {
-        // Long past the time a post should have gone out: nothing more is asked about it
-        // here, and it stays queued, to go out with the next connection.
-        if (Date.now() - (queuedAt.current.get(key) ?? Date.now()) > POST_GIVE_UP_MS) {
-          queuedAt.current.delete(key)
-          setPosts((list) =>
-            list.map((p) => (p.key === key ? { ...p, state: 'failed', error: 'Your WhatsApp connection is not up' } : p)),
-          )
-          continue
-        }
-        postStatus(key)
-          .then((request) => {
-            queuedAt.current.delete(key)
-            setPosts((list) =>
-              list.map((p) =>
-                p.key === key
-                  ? { ...p, state: request.state, sent: landedOf(request), error: request.error }
-                  : p,
-              ),
-            )
-          })
-          .catch((e) => {
-            // The post is gone from the queue, so there is nothing left to ask about it.
-            queuedAt.current.delete(key)
-            setSendError((e as Error).message)
-            setPosts((list) => list.filter((p) => p.key !== key))
-          })
-      }
-    }, POST_POLL_MS)
-    return () => clearInterval(timer)
-  }, [onTheWay])
 
   const owners = useMemo(() => {
     const counts = new Map<string, { owner: MediaOwner; count: number }>()
@@ -217,7 +147,7 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
   // post route wants it. On the All media tab an admin posts media of any uploader.
   const postable: OutboundMedia[] = (posting ?? [])
     .flatMap((key) => (items ?? []).filter((item) => itemKey(item) === key))
-    .map((item) => ({ ...(item.owner ? { owner: item.owner.id } : {}), id: item.id }))
+    .map(outboundOf)
 
   // Whose label a filter names: on All media a label id alone would not say whose it is,
   // so the filter, and the option it comes from, name the uploader as well.
@@ -273,24 +203,8 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
   async function startPost(chat: string, message: string) {
     const media = postable
     const to = chats?.find((c) => c.jid === chat)
-    setSendError(undefined)
     setPosting(null)
-    try {
-      const request = await postMedia(chat, media, message || undefined)
-      queuedAt.current.set(request.id, Date.now())
-      setPosts((list) => [
-        ...list,
-        {
-          key: request.id,
-          to: to ? chatName(to) : `+${chat.split('@')[0]}`,
-          count: media.length,
-          text: !!message,
-          state: request.state,
-        },
-      ])
-    } catch (e) {
-      setSendError((e as Error).message)
-    }
+    await posts.start(chat, to && chatName(to), media, message)
     setChecked(new Set())
     setSelecting(false)
   }
@@ -484,27 +398,7 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
       {loadError && <p className="error">{loadError}</p>}
       {deleteError && <p className="error">{deleteError}</p>}
       {labelError && <p className="error">{labelError}</p>}
-      {sendError && <p className="error">{sendError}</p>}
-      {posts.length > 0 && (
-        <ul className="posts">
-          {posts.map((post) => (
-            <li key={post.key} className={post.state === 'failed' ? 'failed' : undefined}>
-              <span className="name">{postLine(post)}</span>
-              {post.state === 'sent' || post.state === 'failed' ? (
-                <button
-                  className="link"
-                  onClick={() => {
-                    queuedAt.current.delete(post.key)
-                    setPosts((list) => list.filter((p) => p.key !== post.key))
-                  }}
-                >
-                  Dismiss
-                </button>
-              ) : undefined}
-            </li>
-          ))}
-        </ul>
-      )}
+      <PostList posts={posts} />
       {filterLabel && visible?.length === 0 && <p className="empty muted">Nothing is labelled “{filterLabel.name}” yet.</p>}
       {items === null && !loadError && <p className="muted">Loading…</p>}
       {items?.length === 0 && uploads.list.length === 0 && (
@@ -567,6 +461,12 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
               {' · '}
               {new Date(selected.createdAt).toLocaleString()}
             </span>
+            {!!chats && (!isAll || isSignedIn(selected)) && (
+              <button className="link" onClick={() => setPosting([itemKey(selected)])}>
+                Send to WhatsApp…
+              </button>
+            )}
+            <PostNote posts={posts} media={outboundOf(selected)} />
             <a href={`${itemUrl(selected)}/content`} target="_blank" rel="noreferrer">Open original</a>
             <button className="link danger" onClick={() => remove([selected])}>Delete</button>
           </figcaption>
@@ -593,7 +493,7 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
           onSend={startPost}
           onClose={() => {
             setPosting(null)
-            setSendError(undefined)
+            posts.clearError()
           }}
         />
       )}

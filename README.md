@@ -75,15 +75,18 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   from the viewer or many at once with Select, where they can be labelled and
   published. The copy is independent of WhatsApp. Labelling WhatsApp items from the
   tab copies them into My media first, since labels hold gallery media.
-- **Posting.** Gallery media goes back out to a chat. Select items on My media or All
-  media — an admin posts media of any uploader — and press WhatsApp…; the picker offers
-  the user's chats, and a number typed in is posted to as it is. A message may be typed
-  along with the media, up to 1024 characters; it goes as the caption of the first item
-  that arrives, and may be left out. The browser only queues
-  the post: the account's sync run, which is what holds the connection, sends it and
-  writes what happened back, and the gallery says what became of it. Photos over 16 MB
-  aren't posted, and a video over 64 MB is cut at the last keyframe that fits first,
-  without re-encoding.
+- **Posting.** Media goes back out to a chat. Select items on My media or All media — an
+  admin posts media of any uploader — and press WhatsApp…, or open one item and press
+  Send to WhatsApp…. The latter works on the WhatsApp tab too, for chats and statuses:
+  the stored file is sent as it is, without a copy in My media, audio and voice notes
+  included, and the caption it came with is filled in to be kept, changed or cleared
+  (audio has none). The picker offers the user's chats, and a number typed in is posted
+  to as it is. A message may be typed along with the media, up to 1024 characters; it
+  goes as the caption of the first item that arrives, and may be left out. The browser
+  only queues the post: the account's sync run, which is what holds the connection,
+  sends it and writes what happened back, and the tab and the open item say what became
+  of it. Photos over 16 MB and audio over 64 MB aren't posted, and a video over 64 MB is
+  cut at the last keyframe that fits first, without re-encoding.
 - **Unlink** logs the device out and deletes the session and all WhatsApp media;
   imported copies stay. If the device is removed on the phone instead, the media stays
   until the user deletes it or links again.
