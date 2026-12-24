@@ -75,10 +75,7 @@ test.describe('linking', () => {
   })
 })
 
-test('the list can be narrowed to a chat', async ({ open, site, browserName }) => {
-  // Known bug: scrollIntoView returns a promise in newer Chromes, and ChatPicker hands it to
-  // React as an effect's cleanup, so closing the picker takes the whole page down.
-  test.fail(browserName === 'chromium')
+test('the list can be narrowed to a chat', async ({ open, site }) => {
   await link(site)
   await store(site, [{}, { chat: GROUP }, { chat: GROUP }])
   const page = await open(site.alice)

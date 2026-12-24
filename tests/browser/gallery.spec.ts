@@ -195,6 +195,15 @@ test.describe('an admin', () => {
     await expect.poll(() => site.mediaIds(site.bob)).toEqual([])
   })
 
+  test('can use the list of labels however long their names are', async ({ open, site }) => {
+    const label = await site.createLabel(site.alice, 'x'.repeat(100))
+    await site.publish(site.alice, label.id, 'album')
+    const page = await open(site.admin)
+    await goTo(page, 'All labels')
+    await expect(page.locator('.admin-labels')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
+  })
+
   test('is the only one offered the admin tabs', async ({ open, site }) => {
     const page = await open(site.alice)
     await expect(page.getByText('Nothing here yet.')).toBeVisible()

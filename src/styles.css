@@ -201,8 +201,9 @@ input {
 
 header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
+  gap: 0.5rem 1rem;
   padding: 0.8rem 1.5rem;
   border-bottom: 1px solid var(--line);
 }
@@ -225,6 +226,7 @@ header .user {
 
 header .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   margin-right: auto;
 }
@@ -248,8 +250,22 @@ header .role {
   color: white;
 }
 
+/* On a phone the tabs go below, so the name and “Sign out” stay next to the title. */
+@media (max-width: 36rem) {
+  header .tabs {
+    order: 1;
+    flex-basis: 100%;
+    margin-left: -0.8rem;
+  }
+
+  header h1 + .tabs + .user {
+    margin-left: auto;
+  }
+}
+
 select {
   font: inherit;
+  max-width: min(100%, 24rem);
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -275,8 +291,9 @@ header .user img {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
+  gap: 0.6rem 1rem;
   margin-bottom: 1.2rem;
 }
 
@@ -673,6 +690,8 @@ textarea {
 }
 
 .labels-page .toolbar input {
+  flex: 1;
+  min-width: 0;
   max-width: 20rem;
   margin: 0;
 }
@@ -708,7 +727,7 @@ textarea {
 
 .publications {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: 0.8rem;
 }
 
@@ -767,11 +786,28 @@ textarea {
   border-collapse: collapse;
 }
 
+/* Too many columns for a phone: the table scrolls sideways, not the page. */
+@media (max-width: 48rem) {
+  .admin-labels {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .admin-labels td {
+    min-width: 6rem;
+  }
+}
+
 .admin-labels th,
 .admin-labels td {
   text-align: left;
   padding: 0.5rem 0.6rem;
   border-bottom: 1px solid var(--line);
+}
+
+.admin-labels td {
+  max-width: 20rem;
+  overflow-wrap: anywhere;
 }
 
 .admin-publication {

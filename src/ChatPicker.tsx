@@ -26,7 +26,10 @@ export function ChatPicker({
   const list = useRef<HTMLUListElement>(null)
   useVisibleArea(backdrop)
   // The chat shown now is in view when the list opens.
-  useEffect(() => list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }), [])
+  // In braces, because newer Chromes return a promise, which React would take for a cleanup.
+  useEffect(() => {
+    list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [])
   // A touch screen would open its keyboard over half of the list.
   const [finePointer] = useState(() => matchMedia('(pointer: fine)').matches)
 
