@@ -128,7 +128,8 @@ src/              React frontend
 shared/           types and limits shared by browser and functions
 netlify/functions one file per API route
 netlify/lib       auth, storage, upload, label and streaming helpers
-scripts/          end-to-end API checks (e2e.mjs, e2e-admin.mjs, e2e-labels.mjs)
+tests/            test suite (see Tests)
+scripts/          a check of the deployed site, and one-off maintenance
 ```
 
 ## Development
@@ -140,9 +141,32 @@ npm run typecheck
 npm run build
 ```
 
-Deploy with `netlify deploy --prod`. Identity has to be enabled on the site; to make
+Deploy with `npm run deploy`, which runs the type check and the tests first and checks the
+deployed site afterwards, without signing in. It needs `NETLIFY_AUTH_TOKEN`, or a
+`netlify login`. Identity has to be enabled on the site; to make
 someone an admin, give them the role `admin` in the Netlify UI. The WhatsApp tab needs
 `WHATSAPP_SESSION_KEY` (see above); locally, put it in `.env`.
+
+### Tests
+
+```sh
+npm test                # everything
+npm run test:watch      # again on every change
+npm run test:coverage   # and what isn't covered; details in coverage/index.html
+```
+
+They need Node 24 and `ffmpeg`, but no running server, no network and no account.
+
+- `tests/logic` calls functions directly.
+- `tests/api` sends requests to the Netlify Functions, routed by their own `config`, with
+  Netlify's local Blobs server as storage. `tests/support/site.ts` stands in for the site:
+  who is signed in is an argument, and every test starts with an empty site.
+
+A new function has to be entered in `tests/api/access.test.ts` with who may call it. A test
+marked `it.fails` describes a known bug: once the bug is fixed the test fails, and the mark
+comes off.
+
+GitHub Actions runs the type check, the tests and the build on every push.
 
 The album page is answered by `netlify/functions/album-page.ts`, which writes the page out
 with `netlify/lib/album-page.ts`. Since that function has to name the app it loads, the
