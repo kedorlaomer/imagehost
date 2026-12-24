@@ -85,8 +85,15 @@ export async function call(person: Person | null, method: string, path: string, 
   if (origin) headers.set('origin', origin)
   if (json !== undefined) headers.set('content-type', 'application/json')
   const req = new Request(ORIGIN + path, { method, headers, body: json === undefined ? body : JSON.stringify(json) })
-  const [route] = routesFor(method, new URL(req.url))
-  if (!route) throw new Error(`No function answers ${method} ${path}`)
+  const res = await answer(person, req)
+  if (!res) throw new Error(`No function answers ${method} ${path}`)
+  return res
+}
+
+/** Has the function a request is meant for answer it; null if there is none. */
+export async function answer(person: Person | null, req: Request): Promise<Response | null> {
+  const [route] = routesFor(req.method, new URL(req.url))
+  if (!route) return null
   const res = await signedIn.run(person, () => route.fn.handler(req, { params: route.params } as unknown as Context))
   return res ?? new Response(null, { status: 202 })
 }
@@ -143,7 +150,7 @@ async function siteFetch(input: string | URL | Request, init?: RequestInit): Pro
       network.storageInFlight--
     }
   }
-  if (url.href === `${ORIGIN}/api/whatsapp/run`) {
+  if (url.pathname === '/api/whatsapp/run') {
     network.runs.push(JSON.parse(String(init?.body)))
     return new Response(null, { status: network.runStatus })
   }

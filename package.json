@@ -8,10 +8,12 @@
     "build": "vite build",
     "typecheck": "tsc -p .",
     "test": "vitest run",
+    "test:browser": "playwright test",
+    "test:all": "npm test && npm run test:browser",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "smoke": "node scripts/smoke.mjs https://kedor-media.netlify.app",
-    "deploy": "npm run typecheck && npm test && netlify deploy --prod --site dc1c0a82-55e8-4f6c-a9b9-74502e453a41 && npm run smoke"
+    "deploy": "npm run typecheck && npm run test:all && netlify deploy --prod --site dc1c0a82-55e8-4f6c-a9b9-74502e453a41 && npm run smoke"
   },
   "type": "module",
   "dependencies": {
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@netlify/functions": "^6.1.2",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.11",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.3",

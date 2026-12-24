@@ -150,20 +150,27 @@ someone an admin, give them the role `admin` in the Netlify UI. The WhatsApp tab
 ### Tests
 
 ```sh
-npm test                # everything
-npm run test:watch      # again on every change
-npm run test:coverage   # and what isn't covered; details in coverage/index.html
+npm test                # logic and API, in a few seconds
+npm run test:browser    # the app in Chromium, WebKit (Safari) and on a phone screen
+npm run test:all        # both
+npm run test:watch      # logic and API, again on every change
+npm run test:coverage   # what logic and API tests leave out; details in coverage/index.html
 ```
 
-They need Node 24 and `ffmpeg`, but no running server, no network and no account.
+They need Node 24, `ffmpeg` and `openssl`, but no running server, no network and no
+account. The browsers are installed once with `npx playwright install chromium webkit`.
 
 - `tests/logic` calls functions directly.
 - `tests/api` sends requests to the Netlify Functions, routed by their own `config`, with
   Netlify's local Blobs server as storage. `tests/support/site.ts` stands in for the site:
   who is signed in is an argument, and every test starts with an empty site.
+- `tests/browser` opens the built app in a real browser, against the same site served over
+  HTTPS, with a stand-in for Identity. A test can make requests fail or wait
+  (`site.trouble.on`), and look into storage. WhatsApp's sync run isn't part of it: tests
+  set down what it would have. After a failure, `npx playwright show-trace` replays it.
 
 A new function has to be entered in `tests/api/access.test.ts` with who may call it. A test
-marked `it.fails` describes a known bug: once the bug is fixed the test fails, and the mark
+marked `it.fails` or `test.fail` describes a known bug: once the bug is fixed the test fails, and the mark
 comes off.
 
 GitHub Actions runs the type check, the tests and the build on every push.
