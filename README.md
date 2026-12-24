@@ -150,11 +150,11 @@ someone an admin, give them the role `admin` in the Netlify UI. The WhatsApp tab
 ### Tests
 
 ```sh
-npm test                # logic and API, in a few seconds
+npm test                # logic, API and WhatsApp sync, in a few seconds
 npm run test:browser    # the app in Chromium, WebKit (Safari) and on a phone screen
 npm run test:all        # both
-npm run test:watch      # logic and API, again on every change
-npm run test:coverage   # what logic and API tests leave out; details in coverage/index.html
+npm run test:watch      # the same, again on every change
+npm run test:coverage   # what these leave out; details in coverage/index.html
 ```
 
 They need Node 24, `ffmpeg` and `openssl`, but no running server, no network and no
@@ -164,6 +164,10 @@ account. The browsers are installed once with `npx playwright install chromium w
 - `tests/api` sends requests to the Netlify Functions, routed by their own `config`, with
   Netlify's local Blobs server as storage. `tests/support/site.ts` stands in for the site:
   who is signed in is an argument, and every test starts with an empty site.
+- `tests/whatsapp` runs the sync against a stand-in for WhatsApp's servers and the phone
+  (`tests/support/whatsapp.ts`). Only the connection is made up: media is encrypted,
+  downloaded and asked for again with Baileys' own code. So is time, which goes by as fast
+  as the run gets its work done. What WhatsApp changes on its side, they can't notice.
 - `tests/browser` opens the built app in a real browser, against the same site served over
   HTTPS, with a stand-in for Identity. A test can make requests fail or wait
   (`site.trouble.on`), and look into storage. WhatsApp's sync run isn't part of it: tests

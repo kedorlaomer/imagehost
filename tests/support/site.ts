@@ -120,6 +120,8 @@ export const network = {
   beforeStorage: null as ((request: StorageRequest) => Promise<void> | void) | null,
   storageInFlight: 0,
   mostStorageInFlight: 0,
+  /** Answers requests to other sites; without an answer they fail. */
+  elsewhere: null as ((url: URL, init?: RequestInit) => Response | null) | null,
 }
 
 let server: BlobsServer
@@ -154,6 +156,8 @@ async function siteFetch(input: string | URL | Request, init?: RequestInit): Pro
     network.runs.push(JSON.parse(String(init?.body)))
     return new Response(null, { status: network.runStatus })
   }
+  const answered = network.elsewhere?.(url, init)
+  if (answered) return answered
   throw new Error(`Unexpected request to ${url.href}`)
 }
 
@@ -176,5 +180,5 @@ export async function stopSite(): Promise<void> {
 export function resetSite(): void {
   const context = { edgeURL: blobsOrigin, uncachedEdgeURL: blobsOrigin, siteID: `site-${++sites}`, token: 'test', primaryRegion: 'us-east-2' }
   ;(globalThis as { netlifyBlobsContext?: string }).netlifyBlobsContext = Buffer.from(JSON.stringify(context)).toString('base64')
-  Object.assign(network, { runs: [], runStatus: 202, beforeStorage: null, storageInFlight: 0, mostStorageInFlight: 0 })
+  Object.assign(network, { runs: [], runStatus: 202, beforeStorage: null, storageInFlight: 0, mostStorageInFlight: 0, elsewhere: null })
 }

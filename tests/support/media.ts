@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Label } from '../../shared/labels'
 import type { MediaRecord } from '../../shared/media'
 import { call, type Person } from './site'
@@ -13,6 +17,25 @@ export function someBytes(size: number): Uint8Array<ArrayBuffer> {
     bytes[i] = x
   }
   return bytes
+}
+
+/** A real video of noise, which hardly compresses: some 26 MB a second, a keyframe each. */
+export function largeVideo(seconds: number): Uint8Array<ArrayBuffer> {
+  const dir = mkdtempSync(join(tmpdir(), 'imagehost-large-'))
+  try {
+    const file = join(dir, 'large.mov')
+    const noise = `nullsrc=s=1280x720:r=25:d=${seconds},geq=random(1)*255:128:128`
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', noise, '-c:v', 'mpeg4', '-q:v', '1', '-g', '25', '-b:v', '240M', '-maxrate', '260M', '-bufsize', '60M', file])
+    return Uint8Array.from(readFileSync(file))
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+}
+
+/** How many pictures a video holds, by reading all of it. */
+export function pictureCount(video: Uint8Array): number {
+  const args = ['-v', 'error', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', '-']
+  return parseInt(String(execFileSync('ffprobe', args, { input: video })), 10)
 }
 
 export const readBytes = async (res: Response) => Buffer.from(await res.arrayBuffer())
