@@ -11,7 +11,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "smoke": "node scripts/smoke.mjs https://kedor-media.netlify.app",
-    "deploy": "npm run typecheck && npm test && netlify deploy --prod --site kedor-media && npm run smoke"
+    "deploy": "npm run typecheck && npm test && netlify deploy --prod --site dc1c0a82-55e8-4f6c-a9b9-74502e453a41 && npm run smoke"
   },
   "type": "module",
   "dependencies": {
