@@ -204,13 +204,13 @@ describe('the feed', () => {
     expect((await (await albumData(album)).json()).items).toHaveLength(FEED_ITEMS + 5)
   })
 
-  // Known bug: a control character is allowed in a file name but nowhere in XML, so one
-  // such item makes the whole feed unreadable.
-  it.fails('stays valid XML when a file name has a control character', async () => {
+  it('stays valid XML when a file name has a control character', async () => {
     const { id } = await upload(alice, { name: 'odd\u0001name.jpg' })
     await call(alice, 'POST', `/api/labels/${label.id}/items`, { json: { add: [id] } })
     const feed = await publish(alice, label.id, 'feed')
-    expect(await (await get(`/feeds/${feed.id}`)).text()).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/)
+    const xml = await (await get(`/feeds/${feed.id}`)).text()
+    expect(xml).toContain('<title>oddname.jpg</title>')
+    expect(xml).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/)
   })
 })
 

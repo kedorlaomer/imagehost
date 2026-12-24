@@ -18,6 +18,11 @@ import { chunkKey, dataPrefix, dataStore, getRecord, getRecordWithEtag, newMedia
 const optionalPositive = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 
+const MAX_NAME = 200
+
+/** Trims a file name and cuts it to length, but not through the middle of an emoji. */
+const cleanName = (name: string) => name.trim().slice(0, MAX_NAME).replace(/[\ud800-\udbff]$/, '').toWellFormed()
+
 export const UPLOAD_TOKEN_HEADER = 'x-upload-token'
 
 /**
@@ -44,7 +49,7 @@ export async function createUpload(
     return error(400, 'Invalid JSON')
   }
 
-  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 200) : ''
+  const name = typeof body.name === 'string' ? cleanName(body.name) : ''
   const type = typeof body.type === 'string' ? body.type : ''
   const size = body.size
   const kind = kindOf(type)

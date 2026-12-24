@@ -159,16 +159,10 @@ describe('completing', () => {
 
   it('does not bring back an upload that is deleted while it is being checked', async () => {
     const id = await deletedWhileCompleting()
-    await complete(id).catch(() => {})
-    expect(network.beforeStorage).toBeNull()
+    expect((await complete(id)).status).toBe(409)
     expect(await getRecord(alice.id, id)).toBeNull()
   })
 
-  // Known bug, seen with the local Blobs server: a conditional write to a blob that is gone
-  // is answered with 404, which the client throws, so this ends in a server error.
-  it.fails('says that the upload was deleted meanwhile', async () => {
-    expect((await complete(await deletedWhileCompleting())).status).toBe(409)
-  })
 })
 
 describe('resuming', () => {

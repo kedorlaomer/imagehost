@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { dataPrefix, dataStore } from '../../netlify/lib/storage'
+import { dataPrefix, dataStore, putRecord } from '../../netlify/lib/storage'
 import { CHUNK_SIZE } from '../../shared/media'
 import { mediaIds, readBytes, someBytes, THUMBNAIL, upload } from '../support/media'
 import { alice, bob, call } from '../support/site'
@@ -75,11 +75,22 @@ it('serves a file too large for one response in parts that add up', async () => 
   expect(Buffer.concat([await readBytes(first), await readBytes(rest)]).equals(bytes)).toBe(true)
 })
 
-// Known bug: a name is cut to 200 UTF-16 units, which can split an emoji in two. The half
-// can't be written into Content-Disposition, so the file can never be opened again.
-it.fails('can be opened when its long name ends in the middle of an emoji', async () => {
-  const { id } = await upload(alice, { name: `${'a'.repeat(199)}😀.jpg` })
-  expect((await content(id)).status).toBe(200)
+describe('a name cut in the middle of an emoji', () => {
+  const name = `${'a'.repeat(199)}😀.jpg`
+
+  it('loses all of the emoji', async () => {
+    const record = await upload(alice, { name })
+    expect(record.name).toBe('a'.repeat(199))
+    expect((await content(record.id)).status).toBe(200)
+  })
+
+  it('does not keep a file from an older upload from opening', async () => {
+    const record = await upload(alice)
+    await putRecord(alice.id, { ...record, name: name.slice(0, 200) })
+    const res = await content(record.id)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-disposition')).toContain('%EF%BF%BD')
+  })
 })
 
 it('serves the thumbnail', async () => {

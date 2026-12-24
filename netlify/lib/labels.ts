@@ -3,7 +3,7 @@ import type { Label, LabelItem, MediaRef, PublicationKind, Publication, PublicAl
 import type { MediaRecord } from '../../shared/media'
 import { randomHex, sameSecret } from './crypto'
 import { error } from './http'
-import { isMediaId, recordKey, recordPrefix, recordStore } from './storage'
+import { isMediaId, recordKey, recordPrefix, recordStore, writeIfUnchanged } from './storage'
 
 // A label is one JSON blob under its owner's id, like media records, so listing a
 // user's labels is a prefix list. Labels change often and must read back at once
@@ -119,8 +119,7 @@ export async function updateLabel(
     if (!current?.etag) return null
     const next = change(current.data as StoredLabel)
     if (next instanceof Response) return next
-    const { modified } = await store.setJSON(labelKey(userId, id), next, { onlyIfMatch: current.etag })
-    if (modified) return next
+    if (await writeIfUnchanged(store, labelKey(userId, id), next, current.etag)) return next
   }
   return error(409, 'The label was changed elsewhere at the same time. Please try again.')
 }

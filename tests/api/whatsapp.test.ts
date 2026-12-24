@@ -459,3 +459,15 @@ it('loses no change when several are made to the link at once', async () => {
   await Promise.all(ids.map((id) => updateState(alice.id, (s) => ({ ...s, retry: [...s.retry!, id] }))))
   expect((await stateOf()).retry!.sort()).toEqual(ids)
 })
+
+it('does not bring back a link that is deleted at the same moment', async () => {
+  await setState({})
+  network.beforeStorage = async ({ method, store }) => {
+    if (method !== 'PUT' || store !== 'whatsapp-state') return
+    network.beforeStorage = null
+    await stateStore().delete(alice.id)
+  }
+  expect(await (await call(alice, 'GET', '/api/whatsapp/status')).json()).toMatchObject({ phase: 'unlinked' })
+  expect((await stateStore().list()).blobs).toEqual([])
+  expect(network.runs).toEqual([])
+})

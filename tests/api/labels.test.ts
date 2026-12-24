@@ -97,6 +97,17 @@ describe('changing', () => {
     expect(new Set(idsOf((await labelsOf(alice))[0]))).toEqual(new Set(media))
   })
 
+  it('says so when the label is deleted at the same moment', async () => {
+    const { id } = await createLabel(alice, 'x')
+    network.beforeStorage = async ({ method, store }) => {
+      if (method !== 'PUT' || store !== 'labels') return
+      network.beforeStorage = null
+      await call(alice, 'DELETE', `/api/labels/${id}`)
+    }
+    expect((await change(id, { name: 'y' })).status).toBe(404)
+    expect(await labelsOf(alice)).toEqual([])
+  })
+
   it('gives up with a reason when the label never holds still', async () => {
     const { id } = await createLabel(alice, 'restless')
     let writes = 0

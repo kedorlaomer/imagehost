@@ -17,8 +17,7 @@ describe('sizes', () => {
     [1.25 * GB, '1.3 GB'],
   ])('shows %i bytes as %s', (bytes, text) => expect(formatBytes(bytes)).toBe(text))
 
-  // Known bug: the unit is chosen before rounding.
-  it.fails('never shows 1024 of a unit', () => {
+  it('never shows 1024 of a unit', () => {
     expect(formatBytes(MB - 1)).toBe('1.0 MB')
     expect(formatBytes(GB - 1)).toBe('1.0 GB')
   })

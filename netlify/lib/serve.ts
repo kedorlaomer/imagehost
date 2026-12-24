@@ -87,7 +87,8 @@ export function serveFile(file: StoredFile, req: Request, cacheControl = CACHE_C
     'Content-Type': file.type,
     'Accept-Ranges': 'bytes',
     'Cache-Control': cacheControl,
-    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    // Older uploads may have a name that was cut in the middle of an emoji.
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name.toWellFormed())}`,
     'X-Content-Type-Options': 'nosniff',
   })
 

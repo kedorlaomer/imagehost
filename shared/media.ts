@@ -105,7 +105,10 @@ export function chunkCountFor(size: number): number {
 
 /** How big a file is, the way a gallery tile or an album caption shows it. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  // Rounded first, so that nothing is shown as 1024 of a unit.
+  const kb = Math.max(1, Math.round(bytes / 1024))
+  if (kb < 1024) return `${kb} KB`
+  const mb = (bytes / 1024 / 1024).toFixed(1)
+  if (Number(mb) < 1024) return `${mb} MB`
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
 }

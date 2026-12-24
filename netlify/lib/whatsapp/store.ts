@@ -1,6 +1,7 @@
 import { getStore, type Store } from '@netlify/blobs'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import type { SendRequest, WhatsAppChat, WhatsAppItem } from '../../../shared/whatsapp'
+import { writeIfUnchanged } from '../storage'
 
 // Everything WhatsApp-related lives in its own stores, keyed by the Identity user id
 // first, like the media stores. Admins see none of it.
@@ -135,9 +136,9 @@ export async function updateState(userId: string, change: (state: LinkState) => 
     const { state, etag } = await getState(userId)
     const next = change(state)
     if (!next) return state
-    const { modified } = etag
-      ? await store.setJSON(userId, next, { onlyIfMatch: etag })
-      : await store.setJSON(userId, next, { onlyIfNew: true })
+    const modified = etag
+      ? await writeIfUnchanged(store, userId, next, etag)
+      : (await store.setJSON(userId, next, { onlyIfNew: true })).modified
     if (modified) return next
     await new Promise((r) => setTimeout(r, 30 * (attempt + 1)))
   }

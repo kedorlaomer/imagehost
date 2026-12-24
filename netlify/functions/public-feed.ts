@@ -3,8 +3,11 @@ import { FEED_ITEMS, publicMediaPath, type PublicAlbumItem } from '../../shared/
 import { error } from '../lib/http'
 import { liveItems, mediaLiveness, resolvePublication, toAlbumItem } from '../lib/labels'
 
+// Characters XML can't contain, not even escaped; one of them makes the whole feed unreadable.
+const NOT_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g
+
 const escapeXml = (text: string) =>
-  text.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!)
+  text.replace(NOT_XML, '').replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!)
 
 /**
  * RSS 2.0, newest-labelled first. Each item carries the file as an enclosure, so

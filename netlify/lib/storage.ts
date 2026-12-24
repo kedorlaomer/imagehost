@@ -1,4 +1,4 @@
-import { getStore } from '@netlify/blobs'
+import { getStore, type Store } from '@netlify/blobs'
 import type { MediaRecord } from '../../shared/media'
 
 // Records are small and must be visible right after an upload completes, so the
@@ -73,12 +73,25 @@ export async function putRecord(userId: string, record: MediaRecord): Promise<vo
 }
 
 /**
+ * Writes `value` only if the blob is still the one read with `etag`. Returns false if it was
+ * changed or deleted meanwhile. A deleted blob is answered with 404, which the Blobs client
+ * throws rather than reporting that nothing was modified.
+ */
+export async function writeIfUnchanged(store: Store, key: string, value: unknown, etag: string): Promise<boolean> {
+  try {
+    return (await store.setJSON(key, value, { onlyIfMatch: etag })).modified
+  } catch (e) {
+    if ((e as { status?: number }).status === 404) return false
+    throw e
+  }
+}
+
+/**
  * Writes the record only if it is unchanged since it was read with `etag`. Returns false
  * if it was modified or deleted in the meantime, e.g. the user deleted a finishing upload.
  */
 export async function replaceRecord(userId: string, record: MediaRecord, etag: string): Promise<boolean> {
-  const { modified } = await recordStore().setJSON(recordKey(userId, record.id), record, { onlyIfMatch: etag })
-  return modified
+  return writeIfUnchanged(recordStore(), recordKey(userId, record.id), record, etag)
 }
 
 const DELETE_CONCURRENCY = 16
