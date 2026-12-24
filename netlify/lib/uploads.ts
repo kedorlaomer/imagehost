@@ -6,12 +6,14 @@ import {
   kindOf,
   MAX_THUMBNAIL_BYTES,
   maxBytesFor,
+  maxSizeLabel,
   type CreateUploadRequest,
   type MediaRecord,
+  type UploadStatus,
 } from '../../shared/media'
 import { randomHex, sha256 } from './crypto'
 import { error, json } from './http'
-import { chunkKey, dataStore, getRecord, getRecordWithEtag, newMediaId, putRecord, replaceRecord, thumbnailKey } from './storage'
+import { chunkKey, dataPrefix, dataStore, getRecord, getRecordWithEtag, newMediaId, putRecord, replaceRecord, thumbnailKey } from './storage'
 
 const optionalPositive = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
@@ -50,7 +52,7 @@ export async function createUpload(
   if (!kind || (options.imagesOnly && kind !== 'image')) return error(415, `Unsupported file type: ${type || 'unknown'}`)
   if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) return error(400, 'Invalid file size')
   if (size > maxBytesFor(kind)) {
-    return error(413, `${kind === 'image' ? 'Images' : 'Videos'} may be at most ${maxBytesFor(kind) / 1024 / 1024} MB`)
+    return error(413, `${kind === 'image' ? 'Images' : 'Videos'} may be at most ${maxSizeLabel(kind)}`)
   }
 
   const uploadToken = options.withToken ? randomHex(32) : undefined
@@ -112,6 +114,30 @@ export async function putThumbnail(ownerId: string, id: string, req: Request): P
   return json({ ok: true })
 }
 
+/**
+ * How far an upload got, so that the browser can go on where it stopped. A chunk that
+ * arrived a moment ago may not be listed yet; it is then sent again, which does no harm.
+ */
+export async function uploadStatus(ownerId: string, id: string): Promise<Response> {
+  const record = await getRecord(ownerId, id)
+  if (!record) return error(404, 'Not found')
+  // Finished without the browser hearing of it: nothing is missing, or would be accepted.
+  const finished = record.status === 'ready'
+  const { blobs } = await dataStore().list({ prefix: dataPrefix(ownerId, id) })
+  const keys = new Set(blobs.map((b) => b.key))
+  const indices = Array.from({ length: record.chunkCount }, (_, i) => i)
+  const status: UploadStatus = {
+    chunkSize: CHUNK_SIZE,
+    chunkCount: record.chunkCount,
+    received: indices.filter((i) => finished || keys.has(chunkKey(ownerId, id, i))),
+    hasThumbnail: finished || keys.has(thumbnailKey(ownerId, id)),
+  }
+  return json(status)
+}
+
+/** A large video has hundreds of chunks; this many are checked at a time. */
+const CHECK_CONCURRENCY = 32
+
 export async function completeUpload(ownerId: string, id: string, req: Request): Promise<Response> {
   const current = await getRecordWithEtag(ownerId, id)
   if (!current) return error(404, 'Not found')
@@ -124,12 +150,14 @@ export async function completeUpload(ownerId: string, id: string, req: Request):
   // each one now. Strong consistency so a chunk written a moment ago is visible.
   const store = dataStore()
   const indices = Array.from({ length: record.chunkCount }, (_, i) => i)
-  const sizes = await Promise.all(
-    indices.map(async (i) => {
+  const sizes: (number | null)[] = []
+  for (let start = 0; start < indices.length; start += CHECK_CONCURRENCY) {
+    const batch = indices.slice(start, start + CHECK_CONCURRENCY).map(async (i) => {
       const meta = await store.getMetadata(chunkKey(ownerId, id, i), { consistency: 'strong' })
       return meta ? Number(meta.metadata.size) : null
-    }),
-  )
+    })
+    sizes.push(...(await Promise.all(batch)))
+  }
   const missing = indices.filter((i) => sizes[i] === null)
   if (missing.length > 0) return json({ error: 'Missing chunks', missing }, 409)
   const total = sizes.reduce<number>((sum, size) => sum + (size ?? 0), 0)

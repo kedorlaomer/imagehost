@@ -7,8 +7,11 @@ export const CHUNK_SIZE = 4 * 1024 * 1024
 // <img> never sends Range requests, so an image is always served in one streamed
 // response (limit 20 MB). Videos are served in ranges and can be much larger.
 export const MAX_IMAGE_BYTES = 16 * 1024 * 1024
-export const MAX_VIDEO_BYTES = 200 * 1024 * 1024
+export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024
 export const MAX_THUMBNAIL_BYTES = 512 * 1024
+
+/** An unfinished upload can be resumed for this long after it was started, then it is deleted. */
+export const UNFINISHED_UPLOAD_MS = 7 * 24 * 60 * 60 * 1000
 
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'] as const
 export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'] as const
@@ -62,6 +65,15 @@ export function ownerLabel(owner: MediaOwner): string {
   return owner.deleted ? `${who} (deleted user)` : who
 }
 
+/** How far an unfinished upload got, for the browser to send only the rest. */
+export interface UploadStatus {
+  chunkSize: number
+  chunkCount: number
+  /** Indices of the chunks that have arrived. */
+  received: number[]
+  hasThumbnail: boolean
+}
+
 export interface CreateUploadRequest {
   name: string
   type: string
@@ -81,6 +93,12 @@ export function maxBytesFor(kind: MediaKind): number {
   return kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES
 }
 
+/** The size limit of a kind, in words. */
+export function maxSizeLabel(kind: MediaKind): string {
+  const mb = maxBytesFor(kind) / 1024 / 1024
+  return mb < 1024 ? `${mb} MB` : `${mb / 1024} GB`
+}
+
 export function chunkCountFor(size: number): number {
   return Math.max(1, Math.ceil(size / CHUNK_SIZE))
 }
@@ -88,5 +106,6 @@ export function chunkCountFor(size: number): number {
 /** How big a file is, the way a gallery tile or an album caption shows it. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
 }

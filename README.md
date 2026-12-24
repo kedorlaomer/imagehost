@@ -7,7 +7,7 @@ Netlify Blobs for storage and Netlify Identity for accounts.
 - **Anonymous visitors** can upload images, but cannot read or delete them afterwards. These uploads are rate-limited per IP.
 - **Admins** (Identity role `admin`) see everyone's media, including who uploaded it, and can label or delete any of it.
 
-Images can be up to 16 MB (JPEG, PNG, GIF, WebP, AVIF). Videos can be up to 200 MB (MP4, WebM, QuickTime).
+Images can be up to 16 MB (JPEG, PNG, GIF, WebP, AVIF). Videos can be up to 1 GB (MP4, WebM, QuickTime).
 
 ## Labels, feeds and albums
 
@@ -109,6 +109,12 @@ chunks. An upload goes through these steps:
 2. `PUT …/thumbnail` sends a thumbnail that the browser rendered itself (WebP, or JPEG where WebP is unavailable).
 3. `PUT …/chunks/:index` sends the chunks, three at a time, with retries.
 4. `POST …/complete` marks the upload ready.
+
+A signed-in upload is retried for as long as the page is open: it waits out a dropped
+connection and renews a login that expires meanwhile. The browser remembers what it hasn't
+finished, by the file's name, size and modification date, so choosing the same file again
+after a reload asks `GET /api/uploads/:id` which chunks have arrived and sends the rest.
+Unfinished uploads are kept for 7 days. Cancelling one deletes it.
 
 Anonymous uploads follow the same steps under `/api/anonymous/uploads`, using a per-upload
 token. A daily scheduled function (`cleanup`) deletes uploads that were abandoned and

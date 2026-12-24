@@ -7,7 +7,7 @@ import { Lightbox } from './Lightbox'
 import { SendPicker } from './SendPicker'
 import { adminLabelApi, labelApi, useAdminLabels, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
-import { uploadFile, validate } from './upload'
+import type { Uploads } from './useUploads'
 import { loadChats, postMedia, postStatus } from './whatsappApi'
 
 /** In the admin view every item carries its uploader; in the user's own view none does. */
@@ -27,13 +27,6 @@ const mediaKeyOf = (item: Item) => `${item.owner?.id ?? ''}/${item.id}`
 /** Anonymous uploads have no owner who could put a label on them. */
 const isSignedIn = (item: Item) => !!item.owner && !item.owner.anonymous
 
-interface UploadItem {
-  key: string
-  name: string
-  progress: number
-  error?: string
-}
-
 /** A post of gallery media to a chat, on its way to or already at the chat. */
 interface PostItem {
   key: string
@@ -49,7 +42,6 @@ interface PostItem {
 }
 
 const ACCEPT = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',')
-const PARALLEL_FILES = 2
 const PARALLEL_DELETES = 4
 /** How often a post is asked about while it is on its way. */
 const POST_POLL_MS = 2000
@@ -80,12 +72,11 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
+export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; uploads: Uploads }) {
   const isAll = mode === 'all'
   const [items, setItems] = useState<Item[] | null>(null)
   const [ownerFilter, setOwnerFilter] = useState('')
   const [loadError, setLoadError] = useState<string>()
-  const [uploads, setUploads] = useState<UploadItem[]>([])
   const [selected, setSelected] = useState<Item | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -116,6 +107,16 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
   useEffect(() => {
     load()
   }, [load])
+
+  const { onUploaded } = uploads
+  useEffect(() => {
+    if (isAll) return
+    // The list may have been loaded just after the upload finished, and have it already.
+    onUploaded.current = (record) => setItems((list) => [record, ...(list ?? []).filter((item) => item.id !== record.id)])
+    return () => {
+      onUploaded.current = null
+    }
+  }, [isAll, onUploaded])
 
   // Which chats a post could go to, asked for once. Not linked, nothing is offered; a
   // failure leaves the gallery without a post rather than nagging about it.
@@ -294,32 +295,6 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
     setSelecting(false)
   }
 
-  const patchUpload = (key: string, patch: Partial<UploadItem>) =>
-    setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)))
-
-  async function addFiles(files: FileList | File[]) {
-    const queue = Array.from(files).map((file) => ({ file, key: crypto.randomUUID(), error: validate(file) }))
-    setUploads((list) => [
-      ...list,
-      ...queue.map(({ file, key, error }) => ({ key, name: file.name, progress: 0, error: error ?? undefined })),
-    ])
-
-    const pending = queue.filter((q) => !q.error)
-    const worker = async () => {
-      for (let next = pending.shift(); next; next = pending.shift()) {
-        const { file, key } = next
-        try {
-          const record = await uploadFile(file, (progress) => patchUpload(key, { progress }))
-          setItems((list) => [record, ...(list ?? [])])
-          setUploads((list) => list.filter((u) => u.key !== key))
-        } catch (e) {
-          patchUpload(key, { error: `${file.name}: ${(e as Error).message}` })
-        }
-      }
-    }
-    await Promise.all(Array.from({ length: PARALLEL_FILES }, worker))
-  }
-
   /** Removes the items from the grid at once, and puts back any whose delete failed. */
   async function remove(targets: Item[]) {
     const label = targets.length === 1 ? `“${targets[0].name}”` : `${targets.length} items`
@@ -374,7 +349,7 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
     e.preventDefault()
     if (isAll) return
     setDragging(false)
-    if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
+    if (e.dataTransfer.files.length) uploads.add(e.dataTransfer.files)
   }
 
   return (
@@ -477,23 +452,29 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
           multiple
           hidden
           onChange={(e) => {
-            if (e.target.files) addFiles(e.target.files)
+            if (e.target.files) uploads.add(e.target.files)
             e.target.value = ''
           }}
         />
       </div>
 
-      {uploads.length > 0 && (
+      {!isAll && uploads.list.length > 0 && (
         <ul className="uploads">
-          {uploads.map((u) => (
+          {uploads.list.map((u) => (
             <li key={u.key} className={u.error ? 'failed' : undefined}>
               <span className="name">{u.error ?? u.name}</span>
               {u.error ? (
-                <button className="link" onClick={() => setUploads((list) => list.filter((x) => x.key !== u.key))}>
+                <button className="link" onClick={() => uploads.dismiss(u.key)}>
                   Dismiss
                 </button>
               ) : (
-                <progress value={u.progress} max={1} />
+                <>
+                  {u.interrupted && <span className="muted">Interrupted, retrying…</span>}
+                  <progress value={u.progress} max={1} />
+                  <button className="link" onClick={() => uploads.cancel(u.key)}>
+                    Cancel
+                  </button>
+                </>
               )}
             </li>
           ))}
@@ -526,7 +507,7 @@ export function Gallery({ mode = 'mine' }: { mode?: GalleryMode }) {
       )}
       {filterLabel && visible?.length === 0 && <p className="empty muted">Nothing is labelled “{filterLabel.name}” yet.</p>}
       {items === null && !loadError && <p className="muted">Loading…</p>}
-      {items?.length === 0 && uploads.length === 0 && (
+      {items?.length === 0 && uploads.list.length === 0 && (
         <p className="empty muted">{isAll ? 'Nobody has uploaded anything yet.' : 'Nothing here yet. Upload your first photo or video.'}</p>
       )}
 

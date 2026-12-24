@@ -110,6 +110,43 @@ for (const file of files) {
   }
 }
 
+// An unfinished upload says how far it got, so that only the rest has to be sent.
+{
+  const size = 4 * 1024 * 1024 + 10
+  const { id } = await (
+    await call('/api/uploads', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'resume.mp4', type: 'video/mp4', size }),
+    })
+  ).json()
+  const put = (index, length) =>
+    call(`/api/uploads/${id}/chunks/${index}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: new Uint8Array(length),
+    })
+  const received = async () => (await (await call(`/api/uploads/${id}`)).json()).received.join()
+  check((await received()) === '', 'a new upload has received nothing')
+  await put(1, 10)
+  check((await received()) === '1', 'an unfinished upload names the chunks that arrived')
+  const anonymousStatus = await fetch(`${base}/api/uploads/${id}`)
+  check(anonymousStatus.status === 401, 'anonymous upload status is 401')
+  await put(0, size - 10)
+  const record = await (await call(`/api/uploads/${id}/complete`, { method: 'POST' })).json()
+  check(record.status === 'ready' && record.size === size, 'the resumed upload completes')
+  await call(`/api/media/${id}`, { method: 'DELETE' })
+  const gone = await fetch(`${base}/api/uploads/${id}`, { headers: auth })
+  check(gone.status === 404, 'status of a deleted upload is 404')
+
+  const tooLarge = await fetch(`${base}/api/uploads`, {
+    method: 'POST',
+    headers: { origin, ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'large.mp4', type: 'video/mp4', size: 1024 ** 3 + 1 }),
+  })
+  check(tooLarge.status === 413, `a video over 1 GB is refused (${(await tooLarge.json()).error})`)
+}
+
 // A delete racing a finishing upload must not resurrect the item.
 {
   const { id } = await (

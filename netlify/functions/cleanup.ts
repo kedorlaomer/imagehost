@@ -1,5 +1,5 @@
 import type { Config } from '@netlify/functions'
-import type { MediaRecord } from '../../shared/media'
+import { UNFINISHED_UPLOAD_MS, type MediaRecord } from '../../shared/media'
 import {
   itemOwner,
   labelStore,
@@ -11,8 +11,10 @@ import {
 } from '../lib/labels'
 import { dataStore, deleteMedia, deleteMediaData, recordStore } from '../lib/storage'
 
-// Uploads that haven't completed after this long are treated as abandoned.
-const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000
+// Uploads that haven't completed after this long are treated as abandoned. Anonymous ones
+// go sooner, since only signed-in uploads can be resumed.
+const STALE_ANONYMOUS_UPLOAD_MS = 24 * 60 * 60 * 1000
+const staleAfter = (record: MediaRecord) => (record.uploadTokenHash ? STALE_ANONYMOUS_UPLOAD_MS : UNFINISHED_UPLOAD_MS)
 // Data younger than this is left alone even without a record, so an upload whose
 // record was just created (or a delete in progress) is never raced.
 const ORPHAN_GRACE_MS = 60 * 60 * 1000
@@ -36,7 +38,7 @@ export default async () => {
       live.add(key)
       if (outOfTime()) continue
       const record = (await records.get(key, { type: 'json' })) as MediaRecord | null
-      if (record?.status === 'uploading' && started - Date.parse(record.createdAt) > STALE_UPLOAD_MS) {
+      if (record?.status === 'uploading' && started - Date.parse(record.createdAt) > staleAfter(record)) {
         const userId = key.slice(0, key.indexOf('/'))
         await deleteMedia(userId, record.id)
         live.delete(key)

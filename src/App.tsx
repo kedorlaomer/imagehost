@@ -5,6 +5,7 @@ import { Gallery } from './Gallery'
 import { AdminLabels, Labels } from './Labels'
 import { SetNewPassword, SignIn } from './SignIn'
 import { useAuth } from './useAuth'
+import { useUploads } from './useUploads'
 import { WhatsApp } from './WhatsApp'
 
 /** Asks the server whether the signed-in user is an admin; that is the view that counts. */
@@ -37,7 +38,9 @@ const VIEWS: { view: View; title: string; adminOnly?: boolean }[] = [
 
 export function App() {
   const auth = useAuth()
-  const isAdmin = useIsAdmin(auth.status === 'signed-in' ? auth.user.id : undefined)
+  const userId = auth.status === 'signed-in' ? auth.user.id : undefined
+  const isAdmin = useIsAdmin(userId)
+  const uploads = useUploads(userId)
   const [mode, setMode] = useState<View>('mine')
 
   if (auth.status === 'loading') return <p className="muted center">Loading…</p>
@@ -64,7 +67,7 @@ export function App() {
         </span>
         <button className="link" onClick={() => logout()}>Sign out</button>
       </header>
-      {(view === 'mine' || view === 'all') && <Gallery key={`${user.id}:${view}`} mode={view} />}
+      {(view === 'mine' || view === 'all') && <Gallery key={`${user.id}:${view}`} mode={view} uploads={uploads} />}
       {view === 'labels' && <Labels key={user.id} />}
       {view === 'whatsapp' && <WhatsApp key={user.id} />}
       {view === 'all-labels' && <AdminLabels key={user.id} />}
