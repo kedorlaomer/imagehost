@@ -690,7 +690,7 @@ function Tile({
       ) : rendered ? (
         <img src={rendered} alt="" />
       ) : (
-        <span className="placeholder">{item.kind === 'audio' ? (item.voice ? '🎤' : '♪') : item.kind === 'video' ? '▶' : '��'}</span>
+        <span className="placeholder">{item.kind === 'audio' ? (item.voice ? '🎤' : '♪') : item.kind === 'video' ? '▶' : '🖼'}</span>
       )}
       <span className="owner">
         {from}

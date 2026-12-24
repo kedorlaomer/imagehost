@@ -98,6 +98,15 @@ test('the list can be narrowed to a kind, and to statuses', async ({ open, site 
   await expect(page.getByText('None of your contacts has posted')).toBeVisible()
 })
 
+test('an item without a thumbnail shows an icon for its kind', async ({ open, site }) => {
+  await link(site)
+  await store(site, [{}, { kind: 'audio', type: 'audio/ogg' }, { kind: 'audio', type: 'audio/ogg', voice: true }])
+  const page = await open(site.alice)
+  await goTo(page, 'WhatsApp')
+  // Escaped, since the picture was once garbled in the source.
+  await expect(page.locator('.tile .placeholder')).toHaveText(['\u{1f5bc}', '\u{266a}', '\u{1f3a4}'])
+})
+
 test('an item that failed can be asked for again', async ({ open, site }) => {
   await link(site)
   await store(site, [{ state: 'failed', reason: 'error', caption: 'Look' }])
