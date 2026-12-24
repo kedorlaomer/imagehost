@@ -8,7 +8,7 @@ import { useVisibleArea } from './useVisibleArea'
  * by name or by number, and a click sends. A number that matches none of the user's chats
  * is offered as a number of its own, so somebody not in the chat list can be posted to
  * too — WhatsApp answers for whether that number has an account. What is typed below the
- * list goes along with the media, as a message of its own before it; it may be left out.
+ * list goes along with the media, as the caption of the first item; it may be left out.
  */
 export function SendPicker({
   chats,
@@ -95,7 +95,7 @@ export function SendPicker({
         <textarea
           value={message}
           maxLength={MAX_OUTBOUND_TEXT}
-          placeholder="Message (optional, sent before the media)"
+          placeholder={count === 1 ? 'Caption (optional)' : 'Caption (optional, goes on the first item)'}
           rows={2}
           onChange={(e) => setMessage(e.target.value)}
         />

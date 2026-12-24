@@ -78,8 +78,8 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
 - **Posting.** Gallery media goes back out to a chat. Select items on My media or All
   media — an admin posts media of any uploader — and press WhatsApp…; the picker offers
   the user's chats, and a number typed in is posted to as it is. A message may be typed
-  along with the media; it goes as a message of its own just before it, and may be left
-  out. The browser only queues
+  along with the media, up to 1024 characters; it goes as the caption of the first item
+  that arrives, and may be left out. The browser only queues
   the post: the account's sync run, which is what holds the connection, sends it and
   writes what happened back, and the gallery says what became of it. Photos over 16 MB
   aren't posted, and a video over 64 MB is cut at the last keyframe that fits first,

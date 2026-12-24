@@ -127,6 +127,7 @@ async function postOne(
   chat: string,
   media: OutboundMedia,
   index: number,
+  caption?: string,
 ): Promise<SendResult> {
   // An admin posts media of any uploader; a user only their own.
   const ownerId = media.owner || userId
@@ -140,22 +141,12 @@ async function postOne(
     const { bytes, mimetype, jpegThumbnail, cut, ...dimensions } = await outboundFile(ownerId, record)
     const content =
       record.kind === 'image'
-        ? { image: bytes, mimetype, jpegThumbnail, ...dimensions }
-        : { video: bytes, mimetype, jpegThumbnail, ...dimensions }
+        ? { image: bytes, mimetype, caption, jpegThumbnail, ...dimensions }
+        : { video: bytes, mimetype, caption, jpegThumbnail, ...dimensions }
     await sock.sendMessage(chat, content)
     return { name, sent: true, ...(cut ? { cut } : {}) }
   } catch (e) {
     return { name, sent: false, error: e instanceof NotPosted ? e.message : reasonOf(e) }
-  }
-}
-
-/** The message that goes with the media, sent as its own message before it. */
-async function postText(sock: WASocket, chat: string, text: string): Promise<SendResult> {
-  try {
-    await sock.sendMessage(chat, { text })
-    return { name: 'message', sent: true }
-  } catch (e) {
-    return { name: 'message', sent: false, error: reasonOf(e) }
   }
 }
 
@@ -164,22 +155,22 @@ async function postText(sock: WASocket, chat: string, text: string): Promise<Sen
  * the ones after it; the post counts as sent only when all of it got there.
  */
 export async function postToChat(sock: WASocket, userId: string, request: SendRequest): Promise<SendRequest> {
-  // The message goes first: it says what is coming, and it lands even when an item after
-  // it doesn't.
-  const textResult = request.text ? await postText(sock, request.chat, request.text) : undefined
+  // The message is the caption of the first item that arrives, so it isn't lost with an
+  // item that doesn't.
+  let caption = request.text
   const results: SendResult[] = []
   for (const [index, media] of request.media.entries()) {
-    results.push(await postOne(sock, userId, request.chat, media, index))
+    const result = await postOne(sock, userId, request.chat, media, index, caption)
+    if (result.sent) caption = undefined
+    results.push(result)
   }
-  const parts = [...results, ...(textResult ? [textResult] : [])]
-  const sent = parts.filter((r) => r.sent).length
-  const errors = [...new Set(parts.filter((r) => !r.sent).map((r) => r.error).filter(Boolean))]
+  const sent = results.filter((r) => r.sent).length
+  const errors = [...new Set(results.filter((r) => !r.sent).map((r) => r.error).filter(Boolean))]
   return {
     ...request,
-    state: sent === parts.length ? 'sent' : 'failed',
+    state: sent === results.length ? 'sent' : 'failed',
     finishedAt: new Date().toISOString(),
     results,
-    ...(textResult ? { textResult } : {}),
     ...(errors.length ? { error: errors.join('; ') } : {}),
   }
 }

@@ -40,7 +40,7 @@ interface PostItem {
   /** Who it goes to, as the picker named it. */
   to: string
   count: number
-  /** Whether a message went along with the media. */
+  /** Whether a message went along with the media, as its caption. */
   text?: boolean
   state: SendRequest['state']
   /** How much of it arrived, once the post is over. */
@@ -58,7 +58,7 @@ const POST_GIVE_UP_MS = 5 * 60 * 1000
 
 /** What a post is up to, in words. */
 function postLine(post: PostItem): string {
-  const items = `${post.count} item${post.count === 1 ? '' : 's'}${post.text ? ' and a message' : ''}`
+  const items = `${post.count} item${post.count === 1 ? '' : 's'}${post.text ? ' with a caption' : ''}`
   const to = `to ${post.to}`
   if (post.state === 'queued') return `Posting ${items} ${to} — waiting for your WhatsApp connection`
   if (post.state === 'sending') return `Posting ${items} ${to}…`
@@ -66,9 +66,8 @@ function postLine(post: PostItem): string {
   return `Posted ${post.sent ?? 0} of ${items} ${to}${post.error ? ` · ${post.error}` : ''}`
 }
 
-/** How much of a post arrived: the media, and the message when there was one. */
-const landedOf = (request: SendRequest) =>
-  (request.results?.filter((r) => r.sent).length ?? 0) + (request.textResult?.sent ? 1 : 0)
+/** How many of a post's items arrived. */
+const landedOf = (request: SendRequest) => request.results?.filter((r) => r.sent).length ?? 0
 
 async function deleteMedia(item: Item): Promise<void> {
   const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
