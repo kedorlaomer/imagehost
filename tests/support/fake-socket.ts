@@ -24,6 +24,10 @@ export class FakeSocket {
 
   readonly ev = {
     on: (event: string, handler: Handler) => void this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]),
+    emit: <E extends keyof BaileysEventMap>(event: E, value: BaileysEventMap[E]): boolean => {
+      this.emit(event, value)
+      return true
+    },
   }
 
   emit<E extends keyof BaileysEventMap>(event: E, value: BaileysEventMap[E]): void {
@@ -61,7 +65,7 @@ export class FakeSocket {
   sendPeerDataOperationMessage = async (request: proto.Message.IPeerDataOperationRequestMessage) => {
     if (this.ended) throw new Error('Connection Closed')
     this.askedToResend.push(...(request.placeholderMessageResendRequest ?? []).map((r) => r.messageKey!.id!))
-    return 'request'
+    return `resend-${this.askedToResend.length}`
   }
 
   resyncAppState = async (collections: string[]) => {

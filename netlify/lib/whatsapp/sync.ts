@@ -33,7 +33,7 @@ import {
 } from '../../../shared/whatsapp'
 import { blobAuthState, isPaired, type BlobAuthState } from './auth'
 import { postToChat } from './outbound'
-import { copyOf, decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, isViewOnce, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
+import { copyOf, decodeMessage, downloadMedia, encodeMessage, inspectEncrypted, isViewOnce, keepEditedMedia, mediaOf, MediaGoneError, readStored, storeThumbnail, type MediaInfo } from './media'
 import {
   copiedItemIdFor,
   deleteEverything,
@@ -395,6 +395,8 @@ export async function run(options: RunOptions): Promise<void> {
   let pairingCodeRequested = false
   let lost = false
   const done = new AbortController()
+  /** Captions edited during this run, by message id; the message may come after its edit. */
+  const editedCaptions = new Map<string, string>()
 
   const finish = (why: string) => {
     if (!done.signal.aborted) log(userId, `finishing: ${why}`)
@@ -420,6 +422,7 @@ export async function run(options: RunOptions): Promise<void> {
       getMessage: async () => undefined,
     })
     const ev = sock.ev
+    keepEditedMedia(ev, (messageId, caption) => editedCaptions.set(messageId, caption))
 
     ev.on('creds.update', () => void auth.saveCreds().catch((e) => log(userId, 'saving credentials failed', e)))
 
@@ -478,17 +481,16 @@ export async function run(options: RunOptions): Promise<void> {
     ev.on('chats.upsert', (chats) => chats.forEach((c) => index.setName(c.id, c.name, 'saved')))
     ev.on('groups.upsert', (groups) => groups.forEach((g) => index.setName(g.id, g.subject, 'saved')))
     ev.on('groups.update', (groups) => groups.forEach((g) => index.setName(g.id, g.subject, 'saved')))
-    ev.on('messages.upsert', ({ messages, type, requestId }) => {
+    ev.on('messages.upsert', ({ messages, type }) => {
       lastNews = Date.now()
       // Something sent from the user's phone just now: it's online, so ask it again for
       // whatever is waiting.
       if (type === 'notify' && messages.some((m) => m.key?.fromMe)) phoneOnline('sent a message')
-      // With a request id, these are messages the phone was asked to send again. Those an
-      // item waits for go to that item: the phone may address the chat differently, which
-      // would make another item of it.
-      const resent = requestId ? messages.filter((m) => m.key?.id && waitingByMessage.has(m.key.id)) : []
-      for (const message of resent) void onResent(message).catch((e) => log(userId, 'handling a resent message failed', e))
-      void addMessages(messages.filter((m) => !resent.includes(m)))
+      for (const message of messages) onAnswer(message)
+      // Baileys also passes on what the phone sent again as if it had just arrived. That has
+      // been taken from the answer, and may address the chat differently, which would make
+      // another item of it.
+      void addMessages(messages.filter((m) => !resent.has(m.key?.id ?? '')))
       for (const message of messages) void addStatusHistory(message).catch((e) => log(userId, 'reading status history failed', e))
     })
     ev.on('messages.media-update', (updates) => {
@@ -567,7 +569,7 @@ export async function run(options: RunOptions): Promise<void> {
       width: content.width ?? undefined,
       height: content.height ?? undefined,
       duration: content.seconds ?? undefined,
-      caption: content.caption ?? undefined,
+      caption: (editedCaptions.get(key.id) ?? content.caption) || undefined,
       voice: info.voice || undefined,
       ...copy,
     }
@@ -585,26 +587,59 @@ export async function run(options: RunOptions): Promise<void> {
     if (!stored) return
     // Only the content is taken: the phone may address the chat differently in the key.
     const whole = { ...decodeMessage(stored.message), message: message.message } as WAMessage
-    await messageStore().setJSON(messageKey(userId, item.id), { message: encodeMessage(whole), attempts: 0 } satisfies StoredMessage)
-    index.put({ ...item, state: 'pending', reason: undefined, waitingSince: undefined })
+    await messageStore().setJSON(messageKey(userId, item.id), { message: encodeMessage(whole), attempts: 0, requested: stored.requested } satisfies StoredMessage)
+    open.delete(item.id)
+    askedAt.delete(item.id)
+    const content = mediaOf(message.message)!.content as proto.Message.IImageMessage & proto.Message.IVideoMessage
+    index.put({
+      ...item,
+      ...(await copyFor(whole, item.id, [whole.key.participant, undefined])),
+      state: 'pending',
+      reason: undefined,
+      waitingSince: undefined,
+      // What came without a key came without these too. The caption it had is the edited one.
+      type: content.mimetype?.split(';')[0].trim() || item.type,
+      size: Number(content.fileLength ?? 0) || item.size,
+      width: content.width || item.width,
+      height: content.height || item.height,
+      duration: content.seconds || item.duration,
+      caption: item.caption ?? (content.caption || undefined),
+    })
     index.enqueue(item.id, true)
   }
 
-  /** The phone's answer to a request for a message that came without a key. */
-  const onResent = async (message: WAMessage) => {
-    const messageId = message.key?.id
-    const id = messageId ? waitingByMessage.get(messageId) : undefined
-    const item = id ? index.get(id) : undefined
-    if (!id || !item) return
-    waitingByMessage.delete(messageId!)
+  /** Requests to send a message again, by request id, with the item and when that was recorded. */
+  const resendRequests = new Map<string, { id: string; recorded: Promise<unknown> }>()
+  /** Ids of the messages the phone sent again during this run. */
+  const resent = new Set<string>()
+
+  /** Takes the phone's answer to a request for a message that came without a key, if `message` is one. */
+  const onAnswer = (message: WAMessage) => {
+    const response = message.message?.protocolMessage?.peerDataOperationRequestResponseMessage
+    if (!response || !message.key?.fromMe) return
+    const request = resendRequests.get(response.stanzaId ?? '')
+    if (!request) return
+    resendRequests.delete(response.stanzaId!)
+    const results = response.peerDataOperationResult ?? []
+    const bytes = results.find((r) => r.placeholderMessageResendResponse?.webMessageInfoBytes?.length)?.placeholderMessageResendResponse!.webMessageInfoBytes
+    const answer = bytes ? (proto.WebMessageInfo.decode(bytes) as WAMessage) : undefined
+    if (answer?.key?.id) resent.add(answer.key.id)
+    const codes = results.map((r) => proto.MediaRetryNotification.ResultType[r.mediaUploadResult ?? -1] ?? 'no result').join(', ')
+    void onResent(request, answer, codes || 'no result').catch((e) => log(userId, 'handling a resent message failed', e))
+  }
+
+  const onResent = async ({ id, recorded }: { id: string; recorded: Promise<unknown> }, message: WAMessage | undefined, codes: string) => {
+    await recorded
+    const item = index.get(id)
+    // Another answer, or the message itself, may have come first.
+    if (item?.state !== 'waiting' || item.reason !== 'no-key') return
+    const hasKey = !!mediaOf(message?.message)?.content.mediaKey
+    log(userId, `the phone ${message ? `sent the message of ${id} again, ${hasKey ? 'with' : 'without'} a key` : `did not send the message of ${id}`} (${codes})`)
+    if (message && (hasKey || (mediaOf(message.message) && isViewOnce(message.message)))) return complete(item, message)
     open.delete(id)
     askedAt.delete(id)
-    phoneOnline('sent a message again')
-    const hasKey = !!mediaOf(message.message)?.content.mediaKey
-    log(userId, `the phone sent the message of ${id} again, ${hasKey ? 'with' : 'without'} a key`)
-    if (hasKey || isViewOnce(message.message)) return complete(item, message)
     const stored = (await messageStore().get(messageKey(userId, id), { type: 'json' })) as StoredMessage | null
-    if (stored) await giveUp(id, { ...stored, attempts: MAX_ATTEMPTS }, new MediaGoneError('The phone sent no media key either', 'no-key'))
+    if (stored) await giveUp(id, { ...stored, attempts: MAX_ATTEMPTS }, new MediaGoneError(`The phone gave no media key (${codes})`, 'no-key'))
   }
 
   /**
@@ -770,14 +805,15 @@ export async function run(options: RunOptions): Promise<void> {
     const key = message.key!
     const { mediaKey } = mediaOf(message.message)!.content
     const now = Date.now()
+    let requestId: string | undefined
     open.set(id, now)
-    waitingByMessage.set(key.id!, id)
+    if (mediaKey) waitingByMessage.set(key.id!, id)
     try {
       log(userId, `asking the phone to ${mediaKey ? 're-upload' : 'send the message of'} ${id}${mediaKey ? '' : ' again'}`)
       if (mediaKey) await sock!.sendNode(encryptMediaRetryRequest(key, mediaKey, sock!.authState.creds.me!.id))
       else {
         // Not Baileys' requestPlaceholderResend, which waits 2 s before each request.
-        await sock!.sendPeerDataOperationMessage({
+        requestId = await sock!.sendPeerDataOperationMessage({
           placeholderMessageResendRequest: [{ messageKey: { remoteJid: key.remoteJid, fromMe: key.fromMe, id: key.id, participant: key.participant } }],
           peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.PLACEHOLDER_MESSAGE_RESEND,
         })
@@ -788,9 +824,11 @@ export async function run(options: RunOptions): Promise<void> {
     }
     lastAsked = now
     askedAt.set(id, now)
-    await messageStore().setJSON(messageKey(userId, id), { ...stored, askedAt: new Date(now).toISOString() })
+    const recorded = messageStore().setJSON(messageKey(userId, id), { ...stored, requestId, askedAt: new Date(now).toISOString() })
+    if (requestId) resendRequests.set(requestId, { id, recorded })
     const item = index.get(id)
     if (item && item.state !== 'waiting') index.put({ ...item, state: 'waiting', waitingSince: item.waitingSince ?? new Date(now).toISOString(), reason: mediaKey ? undefined : 'no-key' })
+    await recorded
   }
 
   const onReupload = async ({ key, media, error }: { key: { id?: string | null }; media?: { ciphertext: Uint8Array; iv: Uint8Array }; error?: Error }) => {
@@ -887,6 +925,7 @@ export async function run(options: RunOptions): Promise<void> {
       const stored = (await messageStore().get(messageKey(userId, item.id), { type: 'json' })) as StoredMessage | null
       const messageId = stored && decodeMessage(stored.message).key?.id
       if (messageId) waitingByMessage.set(messageId, item.id)
+      if (stored?.requestId) resendRequests.set(stored.requestId, { id: item.id, recorded: Promise.resolve() })
       if (stored?.askedAt) askedAt.set(item.id, Date.parse(stored.askedAt))
     })
     waitingMapped = true
@@ -983,6 +1022,7 @@ export async function run(options: RunOptions): Promise<void> {
         duration: result.duration ?? item.duration,
         cut: result.cut,
       })
+      if (stored.requested) log(userId, `downloaded ${id}, which was asked for again`)
     } catch (e) {
       if (stored.reuploaded && /MAC/.test((e as Error)?.message ?? '')) {
         // Why a file the phone just uploaded doesn't match its key isn't known yet.

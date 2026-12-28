@@ -8,6 +8,8 @@ import {
   isWhatsAppMediaHost,
   normalizeMessageContent,
   proto,
+  type BaileysEventEmitter,
+  type BaileysEventMap,
   type WAMessage,
 } from 'baileys'
 import { Jimp } from 'jimp'
@@ -42,6 +44,29 @@ export function mediaOf(message: proto.IMessage | null | undefined): MediaInfo |
 export function isViewOnce(message: proto.IMessage | null | undefined): boolean {
   const wrapped = [message, message?.ephemeralMessage?.message].some((m) => m?.viewOnceMessage || m?.viewOnceMessageV2 || m?.viewOnceMessageV2Extension)
   return wrapped || !!mediaOf(message)?.content.viewOnce
+}
+
+/**
+ * Keeps caption edits from replacing the media they are about. Baileys collects events for
+ * a moment, and merges an edit into a message still held there by overwriting its content;
+ * an edit has the new caption but no media key, so the media could never be downloaded.
+ * Such edits are taken out before Baileys sees them, and their captions given to `onCaption`.
+ */
+export function keepEditedMedia(ev: Pick<BaileysEventEmitter, 'emit'>, onCaption: (messageId: string, caption: string) => void): void {
+  const emit = ev.emit.bind(ev)
+  ev.emit = (event, value) => {
+    if (event !== 'messages.update') return emit(event, value)
+    const updates = (value as BaileysEventMap['messages.update']).map(({ key, update }) => {
+      const edited = update.message?.editedMessage ? mediaOf(update.message) : null
+      if (!edited || edited.content.mediaKey) return { key, update }
+      const { caption } = edited.content as proto.Message.IImageMessage
+      if (key.id) onCaption(key.id, caption ?? '')
+      // The time is that of the edit, and would replace the message's as well.
+      const { message: _, messageTimestamp: __, ...rest } = update
+      return { key, update: rest }
+    })
+    return emit('messages.update', updates)
+  }
 }
 
 const { AssociationType } = proto.MessageAssociation

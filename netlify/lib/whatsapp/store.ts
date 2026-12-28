@@ -81,6 +81,8 @@ export interface StoredMessage {
   reuploadKey?: string
   /** The user asked for it again, so the phone is asked for the message if that has no key. */
   requested?: boolean
+  /** The last request to the phone to send the message again; its answer names it. */
+  requestId?: string
   /** When the phone was last asked to re-upload it, while the item waits for an answer. */
   askedAt?: string
 }

@@ -67,7 +67,8 @@ from the last 24 hours. Pairing is by QR code or by pairing code.
   or doesn't answer for in a week, shows as unavailable with the reason and a "Try again"
   button. View-once media isn't available to linked devices and isn't kept.
   A message that came without its media key shows as unavailable too; "Try again" asks the
-  phone to send the message itself again, and it waits for the answer in the same way.
+  phone to send the message itself again, and it waits for the answer in the same way. If the
+  phone doesn't send it, the item is unavailable again at once.
 - **Size limit.** Files are stored up to 200 MB. Larger MP4/QuickTime videos are cut
   at the last keyframe that fits, without re-encoding (`netlify/lib/whatsapp/mp4cut.ts`
   rewrites the sample tables and reads only the needed byte ranges from WhatsApp's CDN).

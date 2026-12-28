@@ -1,8 +1,9 @@
-import { proto, type WAMessage } from 'baileys'
+import { makeEventBuffer, proto, type BaileysEventMap, type WAMessage } from 'baileys'
 import { Jimp } from 'jimp'
 import { deflateSync } from 'node:zlib'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { indexStore, waDataStore, waThumbnailKey } from '../../netlify/lib/whatsapp/store'
+import { keepEditedMedia } from '../../netlify/lib/whatsapp/media'
 import { CHUNK_SIZE } from '../../shared/media'
 import { MAX_WHATSAPP_BYTES, type WhatsAppItem } from '../../shared/whatsapp'
 import { largeVideo, pictureCount, someBytes } from '../support/media'
@@ -268,7 +269,15 @@ it('reads the statuses that come with the history, which Baileys leaves out', as
 })
 
 describe('a message that came without its media key', () => {
-  const resend = (m: WAMessage) => socket().emit('messages.upsert', { messages: [m], type: 'notify', requestId: 'request' })
+  const { ResultType } = proto.MediaRetryNotification
+  /** The phone's answer to the last request, and what Baileys makes of it: without the request id, as it batches events. */
+  const resend = (m?: WAMessage, requestId = `resend-${socket().askedToResend.length}`) => {
+    const result = m
+      ? { mediaUploadResult: ResultType.SUCCESS, placeholderMessageResendResponse: { webMessageInfoBytes: proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject(m)).finish() } }
+      : { mediaUploadResult: ResultType.NOT_FOUND }
+    const response = message({ protocolMessage: { peerDataOperationRequestResponseMessage: { stanzaId: requestId, peerDataOperationResult: [result] } } }, { fromMe: true })
+    arrive(response, ...(m ? [m] : []))
+  }
   const keyless = async () => {
     const bytes = someBytes(70)
     const file = await putOnServers(bytes)
@@ -308,6 +317,46 @@ describe('a message that came without its media key', () => {
     expect(socket().askedToResend).toEqual(['keyless', 'keyless'])
   })
 
+  it('is unavailable at once when the phone does not send it, and can be asked for again', async () => {
+    await keyless()
+    await askAgain()
+    resend()
+    await until(async () => (await only()).state === 'unavailable', 10 * SECOND)
+    expect(await only()).toMatchObject({ reason: 'no-key' })
+    await askAgain()
+    expect(socket().askedToResend).toHaveLength(2)
+  })
+
+  it('takes an answer that only a later run gets', async () => {
+    const { whole } = await keyless()
+    await askAgain()
+    await until(async () => !(await stateOf()).runId, 10 * MINUTE)
+    await connect()
+    await pass(30 * SECOND)
+    resend(whole, 'resend-1')
+    await until(async () => (await only()).state === 'ready')
+  })
+
+  it('takes no answer from anybody but the phone', async () => {
+    const { whole } = await keyless()
+    await askAgain()
+    const webMessageInfoBytes = proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject(whole)).finish()
+    arrive(message({ protocolMessage: { peerDataOperationRequestResponseMessage: { stanzaId: 'resend-1', peerDataOperationResult: [{ placeholderMessageResendResponse: { webMessageInfoBytes } }] } } }))
+    await pass(5 * SECOND)
+    expect((await only()).state).toBe('waiting')
+  })
+
+  it('takes its size and its place among the copies from the whole message', async () => {
+    const { bytes, file } = await keyless()
+    arrive(message(image(await putOnServers(someBytes(40)), { width: 10, height: 10 }), { id: 'sd' }))
+    await until(async () => (await items()).some((i) => i.state === 'ready'))
+    await change({ retry: [(await items()).find((i) => i.reason === 'no-key')!.id] })
+    await until(() => socket().askedToResend.length === 1)
+    resend(message(image(file, { width: 100, height: 100 }), { id: 'keyless', copyOf: { id: 'sd', as: 'HD_IMAGE_DUAL_UPLOAD' } }))
+    await until(async () => (await items()).some((i) => i.supersededBy))
+    expect((await items()).find((i) => !i.supersededBy)).toMatchObject({ state: 'ready', width: 100, height: 100, size: bytes.length })
+  })
+
   it('is asked to be uploaded again when the file is gone by then', async () => {
     const { bytes, file, whole } = await keyless()
     expire(file)
@@ -332,6 +381,40 @@ describe('a message that came without its media key', () => {
     const { whole } = await keyless()
     history([whole])
     await until(async () => (await only()).state === 'ready')
+  })
+})
+
+describe('a caption edited right after sending', () => {
+  const edit = (m: WAMessage, caption: string): BaileysEventMap['messages.update'] => [
+    { key: m.key, update: { message: { editedMessage: { message: image({}, { caption }) } }, messageTimestamp: Number(m.messageTimestamp) + 60 } },
+  ]
+
+  it('does not cost the media its key while Baileys holds the message', async () => {
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, level: 'silent', child: () => logger }
+    const collect = (guard: boolean) => {
+      const m = message(image({ mediaKey: Buffer.alloc(32, 1), directPath: '/v/x' }, { caption: 'Old' }))
+      const ev = makeEventBuffer(logger as never)
+      const captions: string[] = []
+      if (guard) keepEditedMedia(ev, (_, caption) => captions.push(caption))
+      const got: WAMessage[] = []
+      ev.on('messages.upsert', ({ messages }) => void got.push(...messages))
+      ev.buffer()
+      ev.emit('messages.upsert', { messages: [m], type: 'notify' })
+      ev.emit('messages.update', edit(m, 'New'))
+      ev.flush()
+      return { key: !!got[0].message?.imageMessage?.mediaKey, late: got[0].messageTimestamp !== m.messageTimestamp, captions }
+    }
+    // The first is what Baileys does by itself. Once that changes, the guard can go.
+    expect(collect(false)).toMatchObject({ key: false })
+    expect(collect(true)).toEqual({ key: true, late: false, captions: ['New'] })
+  })
+
+  it('is the caption shown', async () => {
+    const m = message(image(await putOnServers(someBytes(50)), { caption: 'Old' }))
+    socket().ev.emit('messages.update', edit(m, 'New'))
+    arrive(m)
+    await synced(1)
+    expect(await only()).toMatchObject({ state: 'ready', caption: 'New' })
   })
 })
 
