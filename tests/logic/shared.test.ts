@@ -106,7 +106,7 @@ describe('WhatsApp items', () => {
     expect(isRetryable({ state: 'failed', reason: 'error' })).toBe(true)
     expect(isRetryable({ state: 'unavailable', reason: 'no-answer' })).toBe(true)
     expect(isRetryable({ state: 'unavailable', reason: 'view-once' })).toBe(false)
-    expect(isRetryable({ state: 'failed', reason: 'no-key' })).toBe(false)
+    expect(isRetryable({ state: 'unavailable', reason: 'no-key' })).toBe(true)
     expect(isRetryable({ state: 'ready' })).toBe(false)
   })
 

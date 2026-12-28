@@ -119,6 +119,18 @@ test('an item that failed can be asked for again', async ({ open, site }) => {
   expect((await site.whatsapp.getState(site.alice.id)).state.retry).toEqual([itemId(1)])
 })
 
+test('an item that came without its key can be asked for again', async ({ open, site }) => {
+  await link(site)
+  await store(site, [{ state: 'unavailable', reason: 'no-key' }])
+  const page = await open(site.alice)
+  await goTo(page, 'WhatsApp')
+  await tiles(page).click()
+  await expect(page.getByText('WhatsApp didn’t send what’s needed to download this.')).toBeVisible()
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('Asked for it again.')).toBeVisible()
+  expect((await site.whatsapp.getState(site.alice.id)).state.retry).toEqual([itemId(1)])
+})
+
 test.describe('into My media', () => {
   test('go the selected items, each once', async ({ open, site }) => {
     await link(site)

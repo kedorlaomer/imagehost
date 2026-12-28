@@ -77,7 +77,7 @@ export type WhatsAppFailure =
   | 'no-answer'
   /** View-once media, which WhatsApp doesn't give linked devices. */
   | 'view-once'
-  /** WhatsApp sent no key or location for it. */
+  /** WhatsApp sent no key or location for it. Kept while waiting for the phone to send the message again. */
   | 'no-key'
   /** Something else; see the stored error. */
   | 'error'
@@ -200,9 +200,9 @@ export interface SendResult {
   cut?: { originalSize: number; originalDuration: number; duration: number }
 }
 
-/** Whether asking again could help: not for view-once media or media WhatsApp gave no key for. */
+/** Whether asking again could help: not for view-once media. */
 export function isRetryable(item: Pick<WhatsAppItem, 'state' | 'reason'>): boolean {
-  return (item.state === 'failed' || item.state === 'unavailable') && item.reason !== 'view-once' && item.reason !== 'no-key'
+  return (item.state === 'failed' || item.state === 'unavailable') && item.reason !== 'view-once'
 }
 
 export type WhatsAppPhase =

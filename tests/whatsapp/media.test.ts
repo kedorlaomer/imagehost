@@ -1,4 +1,4 @@
-import { proto } from 'baileys'
+import { proto, type WAMessage } from 'baileys'
 import { Jimp } from 'jimp'
 import { deflateSync } from 'node:zlib'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -265,6 +265,74 @@ it('reads the statuses that come with the history, which Baileys leaves out', as
   arrive(message({ protocolMessage: { historySyncNotification: { syncType: INITIAL_STATUS_V3, initialHistBootstrapInlinePayload: deflateSync(batch) } } }, { fromMe: true }))
   await synced(1)
   expect(await only()).toMatchObject({ isStatus: true, state: 'ready' })
+})
+
+describe('a message that came without its media key', () => {
+  const resend = (m: WAMessage) => socket().emit('messages.upsert', { messages: [m], type: 'notify', requestId: 'request' })
+  const keyless = async () => {
+    const bytes = someBytes(70)
+    const file = await putOnServers(bytes)
+    arrive(message(image({ directPath: file.directPath }), { id: 'keyless' }))
+    await synced(1)
+    expect(await only()).toMatchObject({ state: 'unavailable', reason: 'no-key' })
+    return { bytes, file, whole: message(image(file), { id: 'keyless' }) }
+  }
+  const askAgain = async () => {
+    await change({ retry: [(await only()).id] })
+    await until(async () => (await only()).state === 'waiting')
+  }
+
+  it('is asked of the phone once the user wants it, and then downloaded', async () => {
+    const { bytes, whole } = await keyless()
+    expect(socket().askedToResend).toEqual([])
+    await askAgain()
+    expect(await only()).toMatchObject({ reason: 'no-key' })
+    expect(socket().askedToResend).toEqual(['keyless'])
+    expect(socket().asked).toEqual([])
+    // The phone may address the chat by LID, which makes for another item id.
+    resend({ ...whole, key: { ...whole.key, remoteJid: '987654@lid' } })
+    await until(async () => (await items()).some((i) => i.state === 'ready'))
+    const item = (await items()).find((i) => i.state === 'ready')!
+    expect((await fileOf(item))!.equals(bytes)).toBe(true)
+    expect(item).not.toHaveProperty('reason')
+    expect(await items()).toHaveLength(1)
+  })
+
+  it('stays unavailable when the phone has no key either, and can be asked for again', async () => {
+    const { file } = await keyless()
+    await askAgain()
+    resend(message(image({ directPath: file.directPath }), { id: 'keyless' }))
+    await until(async () => (await only()).state === 'unavailable')
+    expect((await only()).reason).toBe('no-key')
+    await askAgain()
+    expect(socket().askedToResend).toEqual(['keyless', 'keyless'])
+  })
+
+  it('is asked to be uploaded again when the file is gone by then', async () => {
+    const { bytes, file, whole } = await keyless()
+    expire(file)
+    await askAgain()
+    resend(whole)
+    await until(() => socket().asked.length === 1)
+    answer(whole, await putOnServers(bytes))
+    await until(async () => (await only()).state === 'ready')
+  })
+
+  it('is not kept when it turns out to be view-once', async () => {
+    const { file, whole } = await keyless()
+    await askAgain()
+    downloads.length = 0
+    resend({ ...whole, message: { viewOnceMessageV2: { message: image(file) } } })
+    await until(async () => (await only()).state === 'unavailable')
+    expect((await only()).reason).toBe('view-once')
+    expect(downloads).toEqual([])
+  })
+
+  it('is downloaded when a whole copy arrives by itself', async () => {
+    const { whole } = await keyless()
+    history([whole])
+    await until(async () => (await only()).state === 'ready')
+  })
 })
 
 describe('media WhatsApp no longer has', () => {

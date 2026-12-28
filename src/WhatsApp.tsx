@@ -630,7 +630,8 @@ const stateLabel = (item: WhatsAppItem) => (item.reason === 'view-once' ? 'View 
 function whyMissing(item: WhatsAppItem): string | undefined {
   if (item.state === 'waiting') {
     const since = item.waitingSince ? ` since ${new Date(item.waitingSince).toLocaleString()}` : ''
-    return `No longer on WhatsApp’s servers. Your phone has been asked to upload it again${since}, and is asked every hour for a week, so keep it online.`
+    const asked = item.reason === 'no-key' ? 'WhatsApp didn’t send what’s needed to download this. Your phone has been asked for it' : 'No longer on WhatsApp’s servers. Your phone has been asked to upload it again'
+    return `${asked}${since}, and is asked every hour for a week, so keep it online.`
   }
   if (item.state !== 'unavailable' && item.state !== 'failed') return undefined
   switch (item.reason) {

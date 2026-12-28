@@ -1,6 +1,6 @@
 // What `makeWASocket` returns in tests. Kept apart from whatsapp.ts, which imports Baileys,
 // since this is what Baileys is mocked with.
-import type { AuthenticationState, BaileysEventMap, BinaryNode, AnyMessageContent } from 'baileys'
+import type { AuthenticationState, BaileysEventMap, BinaryNode, AnyMessageContent, proto } from 'baileys'
 
 type Handler = (value: never) => unknown
 
@@ -10,6 +10,8 @@ export class FakeSocket {
   readonly authState: AuthenticationState
   /** Message ids the phone was asked to upload the media of again. */
   asked: string[] = []
+  /** Message ids the phone was asked to send again as a whole. */
+  askedToResend: string[] = []
   sent: { chat: string; content: AnyMessageContent }[] = []
   loggedOut = false
   ended = false
@@ -54,6 +56,12 @@ export class FakeSocket {
   sendNode = async (node: BinaryNode) => {
     if (this.ended) throw new Error('Connection Closed')
     this.asked.push(node.attrs.id)
+  }
+
+  sendPeerDataOperationMessage = async (request: proto.Message.IPeerDataOperationRequestMessage) => {
+    if (this.ended) throw new Error('Connection Closed')
+    this.askedToResend.push(...(request.placeholderMessageResendRequest ?? []).map((r) => r.messageKey!.id!))
+    return 'request'
   }
 
   resyncAppState = async (collections: string[]) => {

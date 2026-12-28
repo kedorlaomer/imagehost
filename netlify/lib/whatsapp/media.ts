@@ -38,6 +38,12 @@ export function mediaOf(message: proto.IMessage | null | undefined): MediaInfo |
   return null
 }
 
+/** Whether a message is view-once media. The media doesn't always say so itself; the wrapper around it may be all there is. */
+export function isViewOnce(message: proto.IMessage | null | undefined): boolean {
+  const wrapped = [message, message?.ephemeralMessage?.message].some((m) => m?.viewOnceMessage || m?.viewOnceMessageV2 || m?.viewOnceMessageV2Extension)
+  return wrapped || !!mediaOf(message)?.content.viewOnce
+}
+
 const { AssociationType } = proto.MessageAssociation
 /** Associations that make a message another copy of its parent's media rather than media of its own. */
 const COPY_ASSOCIATIONS = new Set<number>([

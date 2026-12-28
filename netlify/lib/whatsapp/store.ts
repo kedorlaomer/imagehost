@@ -79,6 +79,8 @@ export interface StoredMessage {
   reuploaded?: boolean
   /** Base64 key the phone sent with its re-upload; the new copy is encrypted under it. */
   reuploadKey?: string
+  /** The user asked for it again, so the phone is asked for the message if that has no key. */
+  requested?: boolean
   /** When the phone was last asked to re-upload it, while the item waits for an answer. */
   askedAt?: string
 }
