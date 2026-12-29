@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import { choose, expect, file, goTo, isDrawn, MB, onConfirm, signIn, test, tiles, type Site } from './fixtures'
+import { choose, expect, file, goTo, isDrawn, MB, onConfirm, test, tiles, type Site } from './fixtures'
 
 const CHUNKS = 10
 const uploads = (page: Page) => page.locator('ul.uploads li')
@@ -171,16 +171,18 @@ test('renews the login even if Identity could not be reached at first', async ({
   await expect(tiles(page)).toHaveCount(1)
 })
 
-test('asks to sign in again when the login cannot be renewed, and then goes on', async ({ open, site, context }) => {
+test('asks to sign in again when the login cannot be renewed, and then goes on', async ({ open, site }) => {
   const page = await open(site.alice)
   const hold = await startLarge(page, site)
   site.identity.endSessions()
   hold.release()
-  await expect(page.getByText('Your login has expired. Sign in and choose the file again to continue')).toBeVisible()
+  await expect(page.getByLabel('Email')).toBeVisible()
+  await expect(page.locator('.error')).toContainText('Your login has expired')
   expect(await remembered(page)).toBe(1)
-  await page.evaluate(() => localStorage.removeItem('gotrue.user'))
-  await signIn(context, site, site.alice, page.url())
-  await page.reload()
+  await page.getByLabel('Email').fill('alice@example.com')
+  await page.getByLabel('Password').fill('correct horse')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
   site.requests.length = 0
   await choose(page, 'large.webm')
   await expectLarge(page, site)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { apiFetch, failure } from './api'
 import {
   MAX_ITEMS_PER_REQUEST,
   type AdminLabel,
@@ -13,15 +14,11 @@ import {
 } from '../shared/labels'
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(path, {
-    credentials: 'same-origin',
+  const res = await apiFetch(path, {
     ...init,
     headers: init.body ? { 'content-type': 'application/json', ...init.headers } : init.headers,
   })
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new Error(body.error ?? `${init.method ?? 'GET'} ${path} failed (${res.status})`)
-  }
+  if (!res.ok) throw await failure(res, init, path)
   return res.status === 204 ? (undefined as T) : res.json()
 }
 

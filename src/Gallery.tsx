@@ -6,6 +6,7 @@ import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
 import { PostList, PostNote, usePosts } from './Posts'
 import { SendPicker } from './SendPicker'
+import { apiFetch } from './api'
 import { adminLabelApi, labelApi, useAdminLabels, useLabels } from './labelApi'
 import { usePreloadNeighbours } from './preload'
 import type { Uploads } from './useUploads'
@@ -34,7 +35,7 @@ const ACCEPT = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',')
 const PARALLEL_DELETES = 4
 
 async function deleteMedia(item: Item): Promise<void> {
-  const res = await fetch(itemUrl(item), { method: 'DELETE', credentials: 'same-origin' })
+  const res = await apiFetch(itemUrl(item), { method: 'DELETE' })
   // 404 means it is already gone, which is what the user wanted.
   if (!res.ok && res.status !== 404) throw new Error(`Delete failed (${res.status})`)
 }
@@ -66,7 +67,7 @@ export function Gallery({ mode = 'mine', uploads }: { mode?: GalleryMode; upload
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch(isAll ? '/api/admin/media' : '/api/media', { credentials: 'same-origin' })
+      const res = await apiFetch(isAll ? '/api/admin/media' : '/api/media')
       if (!res.ok) throw new Error(`Could not load ${isAll ? 'all media' : 'your media'} (${res.status})`)
       setItems((await res.json()).items)
       setLoadError(undefined)

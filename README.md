@@ -9,6 +9,13 @@ Netlify Blobs for storage and Netlify Identity for accounts.
 
 Images can be up to 16 MB (JPEG, PNG, GIF, WebP, AVIF). Videos can be up to 1 GB (MP4, WebM, QuickTime).
 
+Identity's access token is good for an hour, and a login expires while the page is open all the
+same — a laptop that slept overnight, a phone unlocked again in the morning. A request the server
+refuses for that reason is renewed and sent once more, so nothing is noticed; a login that cannot
+be renewed takes the user back to the sign-in page, saying so, instead of leaving errors on a page
+that still looks signed in. The login is renewed ahead of time too, when the page is opened or
+comes back to the front.
+
 ## Labels, feeds and albums
 
 Signed-in users can put labels on their media; an item can carry any number of labels.

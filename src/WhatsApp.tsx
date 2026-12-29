@@ -12,6 +12,7 @@ import {
   type WhatsAppStatus,
 } from '../shared/whatsapp'
 import { formatBytes } from '../shared/media'
+import { apiFetch, failure } from './api'
 import { ChatPicker, chatName } from './ChatPicker'
 import { LabelPicker, type LabelChanges, type PickMedia } from './LabelPicker'
 import { Lightbox } from './Lightbox'
@@ -84,10 +85,9 @@ function useVideoThumbnail(item: WhatsAppItem, ref: RefObject<HTMLElement | null
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { credentials: 'same-origin', ...init })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body.error ?? `${init?.method ?? 'GET'} ${path} failed (${res.status})`)
-  return body as T
+  const res = await apiFetch(path, init)
+  if (!res.ok) throw await failure(res, init, path)
+  return (await res.json()) as T
 }
 
 const post = <T,>(path: string, body?: unknown) =>

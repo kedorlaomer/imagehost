@@ -7,7 +7,7 @@ import {
   type MediaRecord,
   type UploadStatus,
 } from '../shared/media'
-import { accessToken, LoginExpired, renewLogin } from './renewLogin'
+import { accessToken, LoginExpired, expireLogin, renewLogin } from './renewLogin'
 import { fileKey, forgetUpload, rememberUpload, unfinishedUpload } from './unfinishedUploads'
 
 const PARALLEL_CHUNKS = 3
@@ -86,7 +86,7 @@ function retryUntilAborted(signal: AbortSignal, onInterrupted: (interrupted: boo
       } catch (e) {
         signal.throwIfAborted()
         if (e instanceof UploadError && e.status === 401) {
-          if (renewals >= MAX_RENEWALS) throw new LoginExpired()
+          if (renewals >= MAX_RENEWALS) throw expireLogin()
           try {
             await renewLogin(token)
             renewals++

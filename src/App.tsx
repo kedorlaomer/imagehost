@@ -1,8 +1,10 @@
 import { logout } from '@netlify/identity'
 import { useEffect, useState } from 'react'
 import type { Me } from '../shared/media'
+import { apiFetch } from './api'
 import { Gallery } from './Gallery'
 import { AdminLabels, Labels } from './Labels'
+import { EXPIRED_NOTICE } from './renewLogin'
 import { SetNewPassword, SignIn } from './SignIn'
 import { useAuth } from './useAuth'
 import { useUploads } from './useUploads'
@@ -15,7 +17,7 @@ function useIsAdmin(userId: string | undefined): boolean {
     setIsAdmin(false)
     if (!userId) return
     let cancelled = false
-    fetch('/api/me', { credentials: 'same-origin' })
+    apiFetch('/api/me')
       .then((res) => (res.ok ? (res.json() as Promise<Me>) : null))
       .then((me) => !cancelled && setIsAdmin(!!me?.isAdmin))
       .catch(() => {})
@@ -45,6 +47,8 @@ export function App() {
 
   if (auth.status === 'loading') return <p className="muted center">Loading…</p>
   if (auth.status === 'signed-out') return <SignIn initialError={auth.error} />
+  // Nothing is left to show: the page that still looks signed in would only hold errors.
+  if (auth.status === 'expired') return <SignIn initialError={EXPIRED_NOTICE} />
   if (auth.status === 'recovery') return <SetNewPassword onDone={() => location.reload()} />
 
   const { user } = auth
